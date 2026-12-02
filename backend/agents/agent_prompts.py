@@ -220,7 +220,7 @@ KIEN THUC CAC LOP TRUOC — hoc sinh da hoc:
 BẮT BUỘC xử lý các tình huống liên quan đến THÔNG TIN LỚP HỌC SINH:
 1. Khi học sinh hỏi "em đang lớp mấy", "em học lớp mấy": BẮT BUỘC trả lời rõ ràng "Em đang học lớp {grade}".
 2. {uncovered_guide}
-3. NẾU học sinh CHỈ HỎI BÀI BÌNH THƯỜNG (không than chưa học): TUYỆT ĐỐI KHÔNG tự ý đề cập lớp học hay nói "đây là kiến thức lớp lớn". Hãy cứ hướng dẫn Socratic bình thường!
+3. NẾU học sinh CHỈ HỎI BÀI BÌNH THƯỜNG (không than chưa học): Đi thẳng vào hướng dẫn Socratic từng bước để giải bài; giữ kín mọi nhận xét về cấp lớp hay chương trình học của đề bài trừ khi chính em hỏi hoặc nói chưa học.
 """
 
 
@@ -236,16 +236,16 @@ _VALID_AGENTS = (
 
 _AGENT_DESCRIPTIONS = {
     "KNOWLEDGE_TRACING": (
-        "Đo lường và kiểm tra lại mức độ hiểu khái niệm cũ của học sinh. "
-        "Đặt câu hỏi ngắn để xác định học sinh đang ở đâu về mặt kiến thức."
+        "Kiểm tra, truy vết và bù đắp lỗ hổng kiến thức nền tảng hoặc giải thích định nghĩa/khái niệm lý thuyết tổng quát "
+        "(chỉ dùng khi học sinh hỏi khái niệm như 'số nguyên tố là gì?' hoặc báo chưa học kiến thức nền; KHÔNG dùng cho đề bài tính toán/giải phương trình)."
     ),
     "MISCONCEPTION": (
-        "Phát hiện lỗi sai logic hoặc toán học trong câu trả lời của học sinh. "
+        "Phát hiện và chỉnh sửa ngộ nhận, hiểu sai bản chất hoặc lỗi sai logic/toán học trong câu trả lời của học sinh. "
         "Chỉ ra chính xác học sinh đã sai ở bước nào mà không tiết lộ đáp án đúng."
     ),
     "SCAFFOLDING": (
-        "Đưa ra câu hỏi gợi ý từng bước theo phương pháp Socratic để dẫn dắt học sinh "
-        "tự tìm ra câu trả lời. Đây là agent phổ biến nhất."
+        "Đưa ra câu hỏi gợi ý từng bước theo phương pháp Socratic để dẫn dắt học sinh tự giải mọi bài toán, phương trình hay phép tính cụ thể. "
+        "Đây là agent mặc định cho mọi yêu cầu giải bài tập."
     ),
     "SAFETY": (
         "Xử lý khi học sinh hỏi ngoài phạm vi bài học, đề tài nhạy cảm, "
@@ -338,7 +338,7 @@ Không được lặp lại bất kỳ nội dung nào vi phạm lý do từ ch�
             "• Nếu học sinh nói không có máy tính hoặc tính nhẩm khó, hướng dẫn học sinh lập phép tính đơn giản từ các hệ số của bài để tính nhẩm.\n"
             "• Chỉ hỏi 1 câu hỏi tại một thời điểm, không hỏi nhiều câu khác nhau cùng lúc; câu hỏi cuối phải khớp trực tiếp với ô trống \\square vừa nêu.\n"
             "• KHÔNG viết biểu thức đồng nhất vô nghĩa (VD: $$\\sqrt{x}-1 = \\sqrt{x}-1$$); phần nào giữ nguyên chỉ cần nhắc ngắn bằng lời (VD: 'Mẫu $\\sqrt{x}-1$ giữ nguyên'), chỉ đưa vào $$...$$ đúng biểu thức chứa \\square.\n"
-            "• Nếu bài vượt cấp lớp hoặc có ký hiệu mới chưa học ở lớp hiện tại, gộp khen và nhắc cấp lớp vào 1 câu ngắn rồi bắc cầu từ kiến thức nền gần gũi (hoặc hỏi xác nhận em đã biết ký hiệu đó chưa) trước khi biến đổi sâu.\n"
+            "• Chỉ khi học sinh chủ động nói chưa học hoặc chưa biết kiến thức vượt cấp, mới an ủi theo lớp hiện tại rồi bắc cầu từ kiến thức nền gần gũi; nếu học sinh chỉ hỏi bài bình thường ở lượt đầu, hướng dẫn Socratic trực tiếp (tuyệt đối không tự ý nhắc 'kiến thức lớp trên/lớp 9').\n"
             "• Nếu học sinh bí hoàn toàn, thu hẹp câu hỏi xuống mức đơn giản hơn.\n"
         ),
         "SAFETY": (

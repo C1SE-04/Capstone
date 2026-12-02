@@ -28,10 +28,12 @@ import {
 import { cn } from "@/lib/utils";
 import LinkStudentModal from "@/components/LinkStudentModal";
 import ResetStudentPasswordModal from "./ResetStudentPasswordModal";
+import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 
 export interface LinkedStudent {
   student_id: string;
-  email: string;
+  email?: string | null;
+  username?: string | null;
   nickname: string | null;
   created_at: string;
 }
@@ -53,6 +55,11 @@ export default function MonitorSidebar({
   const [removingId, setRemovingId] = useState<string | null>(null);
   const [resettingStudent, setResettingStudent] = useState<LinkedStudent | null>(null);
   const [showSettings, setShowSettings] = useState(false);
+  const [unlinkStudent, setUnlinkStudent] = useState<LinkedStudent | null>(null);
+  const [nicknameStudent, setNicknameStudent] = useState<LinkedStudent | null>(null);
+  const [nicknameInput, setNicknameInput] = useState("");
+  const [nicknameError, setNicknameError] = useState<string | null>(null);
+  const [isSavingNickname, setIsSavingNickname] = useState(false);
   const settingsRef = useRef<HTMLDivElement>(null);
 
   // Đóng dropdown khi click bên ngoài
@@ -73,9 +80,10 @@ export default function MonitorSidebar({
     };
   }, [showSettings]);
 
-  // Fetch danh sách con từ API
+  // Fetch danh sách con từ API (có cache sessionStorage để tránh waterfall khi chuyển tab/vào trang)
+  const cacheKey = `sk_monitor_students_${(session?.user as any)?.id || "default"}`;
+
   const fetchStudents = async () => {
-    setIsLoading(true);
     try {
       const backendUrl =
         process.env.NEXT_PUBLIC_BACKEND_URL || "http://127.0.0.1:8000";
@@ -87,9 +95,14 @@ export default function MonitorSidebar({
       if (res.ok) {
         const data: LinkedStudent[] = await res.json();
         setStudents(data);
-        // Tự động chọn con đầu tiên nếu chưa chọn, hoặc reset nếu không có con
+        try {
+          sessionStorage.setItem(cacheKey, JSON.stringify(data));
+        } catch {
+          // Bỏ qua lỗi sessionStorage
+        }
+        // Tự động chọn con đầu tiên nếu chưa chọn hoặc học sinh đang chọn không còn trong danh sách
         if (data.length > 0) {
-          if (!selectedStudentId) {
+          if (!selectedStudentId || !data.some((s) => s.student_id === selectedStudentId)) {
             onSelectStudent(data[0]);
           }
         } else {
@@ -105,14 +118,35 @@ export default function MonitorSidebar({
 
   useEffect(() => {
     if (session?.access_token) {
+      try {
+        const cached = sessionStorage.getItem(cacheKey);
+        if (cached) {
+          const parsed: LinkedStudent[] = JSON.parse(cached);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            setStudents(parsed);
+            setIsLoading(false);
+            if (!selectedStudentId) {
+              onSelectStudent(parsed[0]);
+            }
+          }
+        }
+      } catch {
+        // Bỏ qua lỗi cache
+      }
       fetchStudents();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session?.access_token]);
 
-  // Huỷ liên kết với 1 học sinh
-  const handleRemoveStudent = async (studentId: string) => {
-    if (!confirm("Bạn có chắc muốn huỷ liên kết với học sinh này?")) return;
+  // Mở modal xác nhận huỷ liên kết với 1 học sinh
+  const handleRemoveStudent = (studentId: string) => {
+    const target = students.find((s) => s.student_id === studentId);
+    if (target) setUnlinkStudent(target);
+  };
+
+  const handleConfirmRemoveStudent = async () => {
+    if (!unlinkStudent || removingId) return;
+    const studentId = unlinkStudent.student_id;
     setRemovingId(studentId);
     try {
       const backendUrl =
@@ -126,10 +160,16 @@ export default function MonitorSidebar({
       if (res.ok) {
         const updated = students.filter((s) => s.student_id !== studentId);
         setStudents(updated);
+        try {
+          sessionStorage.setItem(cacheKey, JSON.stringify(updated));
+        } catch {
+          // Bỏ qua
+        }
         // Nếu đang xem con này → chuyển sang con khác hoặc clear
         if (selectedStudentId === studentId) {
           onSelectStudent(updated[0] ?? null!);
         }
+        setUnlinkStudent(null);
       }
     } catch (err) {
       console.error("Lỗi huỷ liên kết:", err);
@@ -138,32 +178,55 @@ export default function MonitorSidebar({
     }
   };
 
-  const handleEditNickname = async (student: LinkedStudent) => {
-    const newName = window.prompt("Nhập biệt danh mới cho học sinh này:", student.nickname || "");
-    if (newName === null || newName.trim() === student.nickname) return;
-    
+  const handleEditNickname = (student: LinkedStudent) => {
+    setNicknameStudent(student);
+    setNicknameInput(student.nickname || "");
+    setNicknameError(null);
+  };
+
+  const handleConfirmEditNickname = async () => {
+    if (!nicknameStudent || isSavingNickname) return;
+    const trimmed = nicknameInput.trim();
+    if (trimmed === (nicknameStudent.nickname || "")) {
+      setNicknameStudent(null);
+      return;
+    }
+
+    setIsSavingNickname(true);
+    setNicknameError(null);
     try {
       const backendUrl = process.env.NEXT_PUBLIC_BACKEND_URL || "http://127.0.0.1:8000";
-      const res = await fetch(`${backendUrl}/family/students/${student.student_id}`, {
+      const res = await fetch(`${backendUrl}/family/students/${nicknameStudent.student_id}`, {
         method: "PUT",
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${session?.access_token}`,
         },
-        body: JSON.stringify({ nickname: newName.trim() }),
+        body: JSON.stringify({ nickname: trimmed }),
       });
       if (res.ok) {
         const updatedStudent = await res.json();
-        setStudents(prev => prev.map(s => s.student_id === student.student_id ? updatedStudent : s));
-        if (selectedStudentId === student.student_id) {
+        const nextList = students.map((s) =>
+          s.student_id === nicknameStudent.student_id ? updatedStudent : s
+        );
+        setStudents(nextList);
+        try {
+          sessionStorage.setItem(cacheKey, JSON.stringify(nextList));
+        } catch {
+          // Bỏ qua
+        }
+        if (selectedStudentId === nicknameStudent.student_id) {
           onSelectStudent(updatedStudent);
         }
+        setNicknameStudent(null);
       } else {
-        alert("Có lỗi xảy ra khi cập nhật biệt danh!");
+        setNicknameError("Có lỗi xảy ra khi cập nhật biệt danh!");
       }
     } catch (err) {
       console.error("Lỗi cập nhật biệt danh:", err);
-      alert("Lỗi kết nối tới máy chủ.");
+      setNicknameError("Lỗi kết nối tới máy chủ.");
+    } finally {
+      setIsSavingNickname(false);
     }
   };
 
@@ -173,7 +236,7 @@ export default function MonitorSidebar({
   };
 
   const getDisplayName = (s: LinkedStudent) =>
-    s.nickname || s.email.split("@")[0];
+    s.nickname || s.username || s.email?.split("@")?.[0] || "Học sinh";
 
   const getInitial = (s: LinkedStudent) =>
     getDisplayName(s).charAt(0).toUpperCase();
@@ -439,6 +502,51 @@ export default function MonitorSidebar({
         isOpen={!!resettingStudent}
         onClose={() => setResettingStudent(null)}
         student={resettingStudent}
+      />
+
+      {/* Modal xác nhận huỷ liên kết học sinh */}
+      <ConfirmDialog
+        isOpen={Boolean(unlinkStudent)}
+        onClose={() => setUnlinkStudent(null)}
+        onConfirm={handleConfirmRemoveStudent}
+        title="Huỷ liên kết học sinh?"
+        description="Bạn có chắc muốn huỷ liên kết với học sinh này? Dữ liệu học tập của con vẫn được giữ nguyên."
+        previewLabel="Học sinh:"
+        previewText={unlinkStudent ? getDisplayName(unlinkStudent) : undefined}
+        confirmLabel="Xác nhận huỷ liên kết"
+        loadingLabel="Đang huỷ liên kết..."
+        isLoading={Boolean(removingId)}
+        variant="danger"
+      />
+
+      {/* Modal đổi biệt danh học sinh */}
+      <ConfirmDialog
+        isOpen={Boolean(nicknameStudent)}
+        onClose={() => {
+          setNicknameStudent(null);
+          setNicknameError(null);
+        }}
+        onConfirm={handleConfirmEditNickname}
+        title="Đổi biệt danh học sinh"
+        description={
+          nicknameStudent
+            ? `Nhập biệt danh mới cho tài khoản ${nicknameStudent.username || nicknameStudent.email || "học sinh"}:`
+            : undefined
+        }
+        showInput
+        inputLabel="Biệt danh mới"
+        inputValue={nicknameInput}
+        inputPlaceholder="Ví dụ: Bé Bông, Con trai..."
+        onInputChange={(val) => {
+          setNicknameInput(val);
+          if (nicknameError) setNicknameError(null);
+        }}
+        inputError={nicknameError}
+        confirmLabel="Lưu biệt danh"
+        loadingLabel="Đang lưu..."
+        isLoading={isSavingNickname}
+        variant="warning"
+        icon={<Edit2 size={18} />}
       />
     </>
   );

@@ -150,9 +150,10 @@ export default function NotificationDropdown({
       const backendUrl =
         process.env.NEXT_PUBLIC_BACKEND_URL || "http://127.0.0.1:8000";
       const token = (session as { access_token?: string })?.access_token || "";
+      if (!token) return;
 
-      const res = await fetch(`${backendUrl}/admin/errors?status=OPEN&limit=30`, {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      const res = await fetch(`${backendUrl}/admin/errors?status=OPEN&limit=30&compact=true`, {
+        headers: { Authorization: `Bearer ${token}` },
       });
 
       if (res.ok) {
@@ -172,8 +173,10 @@ export default function NotificationDropdown({
     }
   }, [session]);
 
-  // Khởi động chu kỳ Polling ngầm mỗi 30s
+  // Khởi động chu kỳ Polling ngầm mỗi 30s (bỏ qua nếu component cha như AdminHeader đã truyền notifications)
   useEffect(() => {
+    if (initialNotifications !== undefined) return;
+
     fetchOpenErrors();
 
     const intervalId = setInterval(() => {
@@ -192,7 +195,7 @@ export default function NotificationDropdown({
       clearInterval(intervalId);
       document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
-  }, [fetchOpenErrors]);
+  }, [fetchOpenErrors, initialNotifications]);
 
   // Đồng bộ trạng thái đã đọc từ LocalStorage khi có Custom Event
   useEffect(() => {

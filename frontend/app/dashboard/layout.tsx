@@ -47,9 +47,18 @@ export default function DashboardLayout({
     if (typeof window === "undefined" || !("BroadcastChannel" in window)) return;
 
     const channel = new BroadcastChannel("socratic_grade_sync");
-    channel.onmessage = (event) => {
+    channel.onmessage = async (event) => {
       if (event.data?.type === "GRADE_UPDATED" && event.data.grade) {
-        update({ grade_level: Number(event.data.grade) });
+        if (event.data.access_token) {
+          await update({
+            grade_level: Number(event.data.grade),
+            access_token: event.data.access_token,
+            ...(event.data.refresh_token ? { refresh_token: event.data.refresh_token } : {}),
+          });
+        } else {
+          await refreshSession(update, true);
+          await update({ grade_level: Number(event.data.grade) });
+        }
       }
     };
 
@@ -71,7 +80,6 @@ export default function DashboardLayout({
       }
     };
 
-    window.addEventListener("focus", handleFocus);
     const handleVisibilityChange = () => {
       if (document.visibilityState === "visible") {
         handleFocus();
@@ -80,7 +88,6 @@ export default function DashboardLayout({
     document.addEventListener("visibilitychange", handleVisibilityChange);
 
     return () => {
-      window.removeEventListener("focus", handleFocus);
       document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
   }, [update, isMonitorRoute, isStudent]);

@@ -25,6 +25,7 @@ import { BookmarkChatDrawer } from "@/components/notebook/BookmarkChatDrawer";
 import { PlaylistSidebar } from "@/components/notebook/PlaylistSidebar";
 import { NotebookPagination } from "@/components/notebook/NotebookPagination";
 import { CreatePlaylistModal } from "@/components/notebook/CreatePlaylistModal";
+import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { authFetch } from "@/lib/authFetch";
 
 const PAGE_SIZE = 10; // Tiêu chí Sprint 8 [AC 8.2.5]: Phân trang Sổ tay 10 bài/trang
@@ -41,6 +42,9 @@ export default function NotebookPage() {
   const [isSidebarOpen, setIsSidebarOpen] = useState<boolean>(false);
   const [isCreateModalOpen, setIsCreateModalOpen] = useState<boolean>(false);
   const [isDeleteModalOpen, setIsDeleteModalOpen] = useState<boolean>(false);
+  const [confirmDeletePlaylist, setConfirmDeletePlaylist] = useState<PlaylistOption | null>(null);
+  const [isDeletingPlaylist, setIsDeletingPlaylist] = useState<boolean>(false);
+  const [isNoCustomPlaylistModalOpen, setIsNoCustomPlaylistModalOpen] = useState<boolean>(false);
 
   // Phân trang
   const [currentPage, setCurrentPage] = useState<number>(1);
@@ -327,21 +331,29 @@ export default function NotebookPage() {
   const handleDeleteStorageClick = () => {
     // Nếu đang chọn 1 ngăn lưu trữ tùy chỉnh (không phải mặc định)
     if (currentPlaylist && !currentPlaylist.is_default) {
-      if (
-        window.confirm(
-          `Bạn có chắc chắn muốn xóa ngăn lưu trữ "${currentPlaylist.name}"? Các bài toán đã lưu sẽ không bị mất mà vẫn nằm trong "Tất cả bài".`
-        )
-      ) {
-        handleDeletePlaylist(currentPlaylist.id);
-      }
+      setConfirmDeletePlaylist(currentPlaylist);
     } else {
       // Nếu đang ở "Tất cả bài" hoặc ngăn mặc định "Yêu thích", mở modal danh sách các ngăn để xóa
       const customPlaylists = playlists.filter((p) => !p.is_default);
       if (customPlaylists.length === 0) {
-        alert("Hiện không có ngăn lưu trữ tùy chỉnh nào để xóa (ngăn mặc định Yêu thích không thể xóa).");
+        setIsNoCustomPlaylistModalOpen(true);
         return;
       }
       setIsDeleteModalOpen(true);
+    }
+  };
+
+  const handleConfirmDeletePlaylist = async () => {
+    if (!confirmDeletePlaylist || isDeletingPlaylist) return;
+    setIsDeletingPlaylist(true);
+    try {
+      await handleDeletePlaylist(confirmDeletePlaylist.id);
+      if (playlists.filter((p) => !p.is_default && p.id !== confirmDeletePlaylist.id).length === 0) {
+        setIsDeleteModalOpen(false);
+      }
+      setConfirmDeletePlaylist(null);
+    } finally {
+      setIsDeletingPlaylist(false);
     }
   };
 
@@ -370,19 +382,39 @@ export default function NotebookPage() {
             </div>
           </div>
 
-          {/* Nút Đồng bộ luôn nằm cố định góc phải */}
-          <button
-            onClick={() => {
-              fetchPlaylists();
-              fetchBookmarks(currentPage, selectedPlaylistId);
-            }}
-            disabled={isLoading || isLoadingPlaylists}
-            className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-semibold text-[#8C4905] bg-white hover:bg-[#F7ECE1] border border-[#F1CCA6] transition-all duration-150 ease-out cursor-pointer active:scale-[0.98] shadow-xs shrink-0 focus-visible:outline-2 focus-visible:outline-[#C1762A]"
-            title="Đồng bộ dữ liệu"
-          >
-            <RefreshCw size={12} className={cn((isLoading || isLoadingPlaylists) && "animate-spin")} />
-            <span className="hidden sm:inline">Đồng bộ</span>
-          </button>
+          {/* Cụm nút hành động góc phải: Mở/đóng Sidebar & Đồng bộ */}
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              id="toggle-playlist-sidebar"
+              onClick={() => setIsSidebarOpen((prev) => !prev)}
+              aria-expanded={isSidebarOpen}
+              aria-label={isSidebarOpen ? "Đóng ngăn lưu trữ" : "Mở ngăn lưu trữ"}
+              className={cn(
+                "inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-semibold border transition-all duration-150 ease-out cursor-pointer active:scale-[0.98] shadow-xs shrink-0 focus-visible:outline-2 focus-visible:outline-[#C1762A]",
+                isSidebarOpen
+                  ? "bg-[#C1762A] text-white border-[#C1762A]"
+                  : "bg-white text-[#8C4905] hover:bg-[#F7ECE1] border-[#F1CCA6]"
+              )}
+              title="Đóng / mở sidebar ngăn lưu trữ"
+            >
+              <PanelLeft size={14} />
+              <span className="hidden sm:inline">Ngăn lưu trữ</span>
+            </button>
+
+            <button
+              onClick={() => {
+                fetchPlaylists();
+                fetchBookmarks(currentPage, selectedPlaylistId);
+              }}
+              disabled={isLoading || isLoadingPlaylists}
+              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-semibold text-[#8C4905] bg-white hover:bg-[#F7ECE1] border border-[#F1CCA6] transition-all duration-150 ease-out cursor-pointer active:scale-[0.98] shadow-xs shrink-0 focus-visible:outline-2 focus-visible:outline-[#C1762A]"
+              title="Đồng bộ dữ liệu"
+            >
+              <RefreshCw size={12} className={cn((isLoading || isLoadingPlaylists) && "animate-spin")} />
+              <span className="hidden sm:inline">Đồng bộ</span>
+            </button>
+          </div>
         </div>
 
         {/* Hàng 2: Ô tìm kiếm & Bộ lọc Chips (Tất cả / Tự lập 100đ / Có ảnh đề bài) */}
@@ -527,10 +559,10 @@ export default function NotebookPage() {
       </header>
 
       {/* 4. Thân trang: Thoáng đãng với padding rộng và khoảng cách hợp lý */}
-      <div className="flex-1 p-5 sm:p-8 max-w-7xl mx-auto w-full flex items-start gap-6">
+      <div className="flex-1 p-5 sm:p-8 max-w-7xl mx-auto w-full flex flex-col md:flex-row items-start gap-6">
         {/* Collapsible Sidebar: Chỉ trượt ra khi học sinh mở, không chiếm chỗ cố định */}
         {isSidebarOpen && (
-          <div className="sticky top-32 z-10 shrink-0">
+          <div className="w-full md:w-auto md:sticky md:top-32 z-10 shrink-0">
             <PlaylistSidebar
               playlists={playlists}
               selectedPlaylistId={selectedPlaylistId}
@@ -728,14 +760,7 @@ export default function NotebookPage() {
                       <span className="text-[11px] text-[#7A3E04] shrink-0 tabular-nums">({pl.item_count} bài)</span>
                     </div>
                     <button
-                      onClick={() => {
-                        if (window.confirm(`Xóa ngăn lưu trữ "${pl.name}"?`)) {
-                          handleDeletePlaylist(pl.id);
-                          if (playlists.filter((p) => !p.is_default).length <= 1) {
-                            setIsDeleteModalOpen(false);
-                          }
-                        }
-                      }}
+                      onClick={() => setConfirmDeletePlaylist(pl)}
                       className="px-2.5 py-1 text-xs font-bold text-rose-600 hover:bg-rose-100 rounded-lg active:scale-[0.95] transition-all duration-150 ease-out cursor-pointer shrink-0 ml-2"
                     >
                       Xóa
@@ -771,6 +796,34 @@ export default function NotebookPage() {
         independenceScore={selectedBookmark?.independence_score}
         createdAt={selectedBookmark?.created_at}
         dialogueMessages={selectedBookmark?.dialogue_messages}
+      />
+
+      {/* 8. Modal xác nhận xóa ngăn lưu trữ & thông báo */}
+      <ConfirmDialog
+        isOpen={Boolean(confirmDeletePlaylist)}
+        onClose={() => setConfirmDeletePlaylist(null)}
+        onConfirm={handleConfirmDeletePlaylist}
+        title={
+          confirmDeletePlaylist
+            ? `Xóa ngăn lưu trữ "${confirmDeletePlaylist.name}"?`
+            : "Xóa ngăn lưu trữ?"
+        }
+        description='Các bài toán đã lưu sẽ không bị mất mà vẫn nằm trong "Tất cả bài".'
+        confirmLabel="Xác nhận xóa"
+        loadingLabel="Đang xóa..."
+        isLoading={isDeletingPlaylist}
+        variant="danger"
+      />
+
+      <ConfirmDialog
+        isOpen={isNoCustomPlaylistModalOpen}
+        onClose={() => setIsNoCustomPlaylistModalOpen(false)}
+        onConfirm={() => setIsNoCustomPlaylistModalOpen(false)}
+        title="Không có ngăn lưu trữ tùy chỉnh"
+        description="Hiện không có ngăn lưu trữ tùy chỉnh nào để xóa (ngăn mặc định Yêu thích không thể xóa)."
+        confirmLabel="Đã hiểu"
+        hideCancel
+        variant="info"
       />
     </div>
   );

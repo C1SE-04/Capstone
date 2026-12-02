@@ -180,7 +180,7 @@ export default function AuthForm({ onClose }: AuthFormProps = {}) {
             parsed?.reason === "AUTH_BRUTE_FORCE" ||
             parsed?.reason === "IP_LOCKOUT"
           ) {
-            const retrySeconds = parsed.retry_after_seconds || parsed.retry_after || 180;
+            const retrySeconds = parsed.retry_after_seconds || parsed.retry_after || 900;
             const expireAt = Date.now() + retrySeconds * 1000;
             if (typeof window !== "undefined") {
               const cleanId = identifier.trim().toLowerCase();

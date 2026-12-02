@@ -13,6 +13,7 @@ sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from fastapi.testclient import TestClient
+import pytest
 from main import app
 import dependencies
 import models
@@ -23,6 +24,7 @@ client = TestClient(app)
 TEST_STUDENT_ID = "test-student-us71"
 TEST_PARENT_ID = "test-parent-us71"
 OTHER_STUDENT_ID = "test-other-student-us71"
+TEST_ADMIN_ID = "test-admin-us71"
 
 current_mock_user = {"id": TEST_STUDENT_ID, "role": "STUDENT", "grade": 5}
 
@@ -31,7 +33,15 @@ def mock_get_current_user():
     return current_mock_user
 
 
-app.dependency_overrides[dependencies.get_current_user] = mock_get_current_user
+@pytest.fixture(autouse=True)
+def override_auth_user():
+    prev = app.dependency_overrides.get(dependencies.get_current_user)
+    app.dependency_overrides[dependencies.get_current_user] = mock_get_current_user
+    yield
+    if prev is not None:
+        app.dependency_overrides[dependencies.get_current_user] = prev
+    else:
+        app.dependency_overrides.pop(dependencies.get_current_user, None)
 
 
 def cleanup_db(db):
@@ -96,7 +106,9 @@ def test_heatmap_api():
     db = SessionLocal()
     try:
         setup_users(db)
-        today = date.today()
+        # Dùng ngày UTC đồng bộ với `datetime.now(timezone.utc)` và `cast(..., Date)` trong PostgreSQL
+        t_today = datetime.now(timezone.utc)
+        today = t_today.date()
 
         # Tạo session test
         session_obj = models.Session(
@@ -108,10 +120,9 @@ def test_heatmap_api():
         db.commit()
 
         # Thêm 3 khoảng active intervals:
-        # 1. Hôm nay: 35 phút (2100s) -> intensity = 2
-        # 2. Hôm qua: 90 phút (5400s) -> intensity = 4
-        # 3. 2 ngày trước: 15 phút (900s) -> intensity = 1
-        t_today = datetime.now(timezone.utc)
+        # 1. Hôm nay (UTC): 35 phút (2100s) -> intensity = 2
+        # 2. Hôm qua (UTC): 90 phút (5400s) -> intensity = 4
+        # 3. 2 ngày trước (UTC): 15 phút (900s) -> intensity = 1
         t_yesterday = t_today - timedelta(days=1)
         t_2days_ago = t_today - timedelta(days=2)
 
@@ -189,7 +200,7 @@ def test_summary_cards_api():
     db = SessionLocal()
     try:
         setup_users(db)
-        today = date.today()
+        today = datetime.now(timezone.utc).date()
 
         session_obj = models.Session(
             id="session-us71-summary",
@@ -343,6 +354,17 @@ def test_permission_access():
         res_student_forbidden = client.get(f"/metrics/summary?student_id={OTHER_STUDENT_ID}")
         assert res_student_forbidden.status_code == 403
         print("[OK] Học sinh xem chéo học sinh khác bị chặn 403 Forbidden chính xác")
+
+        # 4. ADMIN tuyệt đối KHÔNG được xem dữ liệu học tập riêng tư của học sinh -> 403 Forbidden (D-008)
+        current_mock_user = {"id": TEST_ADMIN_ID, "role": "ADMIN"}
+        for endpoint in (
+            f"/metrics/summary?student_id={TEST_STUDENT_ID}",
+            f"/metrics/heatmap?student_id={TEST_STUDENT_ID}",
+            f"/metrics/study-time?student_id={TEST_STUDENT_ID}&mode=weekly",
+        ):
+            res_admin_forbidden = client.get(endpoint)
+            assert res_admin_forbidden.status_code == 403, f"ADMIN must get 403 on {endpoint}, got {res_admin_forbidden.status_code}"
+        print("[OK] ADMIN bị chặn 403 Forbidden trên toàn bộ metrics cá nhân của học sinh")
 
     finally:
         cleanup_db(db)

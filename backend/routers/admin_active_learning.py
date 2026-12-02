@@ -26,7 +26,7 @@ import pandas as pd
 import joblib
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
-from sqlalchemy import desc
+from sqlalchemy import desc, func
 
 from database import get_db
 import schemas
@@ -40,6 +40,51 @@ VALID_INTENTS = {"SAFETY", "SCAFFOLDING", "KNOWLEDGE_TRACING", "MISCONCEPTION"}
 
 # Khóa đồng bộ Non-blocking bảo đảm an toàn đa luồng và chống hiện tượng double-click retrain
 _retrain_lock = threading.Lock()
+_csv_stats_cache: Optional[tuple[float, int, int, Dict[str, int]]] = None
+
+
+def _get_feedback_status_counts(db: Session) -> Dict[str, int]:
+    """Đếm số lượng phản hồi theo status bằng 1 query GROUP BY duy nhất."""
+    rows = (
+        db.query(AuditFeedbackLog.status, func.count(AuditFeedbackLog.id))
+        .group_by(AuditFeedbackLog.status)
+        .all()
+    )
+    counts = {"PENDING": 0, "APPROVED": 0, "REJECTED": 0, "TOTAL": 0}
+    for st, cnt in rows:
+        key = (st or "").upper()
+        c_int = int(cnt or 0)
+        if key in counts:
+            counts[key] = c_int
+        counts["TOTAL"] += c_int
+    return counts
+
+
+def _read_intent_csv_stats() -> tuple[int, Dict[str, int]]:
+    """Đọc phân bổ nhãn từ intent_data.csv có cache theo (mtime, size)."""
+    global _csv_stats_cache
+    intents_dist: Dict[str, int] = {intent: 0 for intent in sorted(VALID_INTENTS)}
+    if not DATA_PATH.exists():
+        return 0, intents_dist
+    try:
+        st = DATA_PATH.stat()
+        if _csv_stats_cache and _csv_stats_cache[0] == st.st_mtime and _csv_stats_cache[1] == st.st_size:
+            return _csv_stats_cache[2], dict(_csv_stats_cache[3])
+        df = pd.read_csv(DATA_PATH, encoding="utf-8-sig").dropna()
+        df.columns = df.columns.str.strip()
+        total_samples = 0
+        if "label" in df.columns:
+            counts = df["label"].value_counts().to_dict()
+            for label, cnt in counts.items():
+                clean_label = str(label).strip().upper()
+                if clean_label in intents_dist:
+                    intents_dist[clean_label] = int(cnt)
+            total_samples = len(df)
+        _csv_stats_cache = (st.st_mtime, st.st_size, total_samples, dict(intents_dist))
+        return total_samples, intents_dist
+    except Exception as e:
+        print(f"[AdminActiveLearning] [WARN] Không thể đọc phân bổ intent_data.csv: {e}")
+        return 0, intents_dist
 
 # Router chính thức theo quy chuẩn API
 router = APIRouter(
@@ -65,28 +110,14 @@ def get_active_learning_stats(db: Session = Depends(get_db)):
     - Tổng dung lượng mẫu huấn luyện hiện tại trong intent_data.csv.
     - Thời gian nạp mô hình gần nhất và phân bổ tỷ lệ các nhãn Intent.
     """
-    total_feedbacks = db.query(AuditFeedbackLog).count()
-    pending_count = db.query(AuditFeedbackLog).filter(AuditFeedbackLog.status == "PENDING").count()
-    approved_count = db.query(AuditFeedbackLog).filter(AuditFeedbackLog.status == "APPROVED").count()
-    rejected_count = db.query(AuditFeedbackLog).filter(AuditFeedbackLog.status == "REJECTED").count()
+    status_counts = _get_feedback_status_counts(db)
+    total_feedbacks = status_counts["TOTAL"]
+    pending_count = status_counts["PENDING"]
+    approved_count = status_counts["APPROVED"]
+    rejected_count = status_counts["REJECTED"]
 
-    total_training_samples = 0
-    intents_dist: Dict[str, int] = {intent: 0 for intent in sorted(VALID_INTENTS)}
+    total_training_samples, intents_dist = _read_intent_csv_stats()
     last_update_str = None
-
-    if DATA_PATH.exists():
-        try:
-            df = pd.read_csv(DATA_PATH, encoding="utf-8-sig").dropna()
-            df.columns = df.columns.str.strip()
-            if "label" in df.columns:
-                counts = df["label"].value_counts().to_dict()
-                for label, cnt in counts.items():
-                    clean_label = str(label).strip().upper()
-                    if clean_label in intents_dist:
-                        intents_dist[clean_label] = int(cnt)
-                total_training_samples = len(df)
-        except Exception as e:
-            print(f"[AdminActiveLearning] [WARN] Không thể đọc phân bổ intent_data.csv: {e}")
 
     if MODEL_PATH.exists():
         try:
@@ -143,9 +174,10 @@ def list_feedback_logs(
     total = query.count()
     items = query.order_by(desc(AuditFeedbackLog.created_at)).offset(offset_val).limit(limit_val).all()
 
-    pending_count = db.query(AuditFeedbackLog).filter(AuditFeedbackLog.status == "PENDING").count()
-    approved_count = db.query(AuditFeedbackLog).filter(AuditFeedbackLog.status == "APPROVED").count()
-    rejected_count = db.query(AuditFeedbackLog).filter(AuditFeedbackLog.status == "REJECTED").count()
+    status_counts = _get_feedback_status_counts(db)
+    pending_count = status_counts["PENDING"]
+    approved_count = status_counts["APPROVED"]
+    rejected_count = status_counts["REJECTED"]
 
     return schemas.AuditFeedbackListResponse(
         success=True,

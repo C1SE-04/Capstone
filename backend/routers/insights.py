@@ -25,6 +25,17 @@ router = APIRouter(tags=["Insights & Badges"])
 # HELPER FUNCTIONS
 # ==============================================================================
 
+def _resolve_student_name(student: models.User | None, fallback: str = "Học sinh") -> str:
+    """Lấy tên hiển thị an toàn của học sinh (hỗ trợ user đăng ký bằng username không có email)."""
+    if not student:
+        return fallback
+    if student.username:
+        return student.username
+    if student.email:
+        return student.email.split("@")[0]
+    return fallback
+
+
 def _get_student_weekly_data(student_id: str, days: int, db: Session) -> dict:
     """
     Quét dữ liệu học tập của học sinh trong `days` ngày gần nhất.
@@ -201,7 +212,7 @@ def trigger_weekly_insights_batch(
     success_count = skipped_count = error_count = 0
 
     for student in student_rows:
-        student_name = student.email.split("@")[0]  # Dùng tên email nếu không có tên thật
+        student_name = _resolve_student_name(student, student.id)  # Hỗ trợ cả username-only & email student
         grade_level = student.grade or 5  # Mặc định lớp 5 nếu chưa điền
 
         result = _generate_and_save_insight(
@@ -260,7 +271,7 @@ def trigger_insight_for_student(
     if not student:
         raise HTTPException(status_code=404, detail="Không tìm thấy học sinh.")
 
-    student_name = student.email.split("@")[0]
+    student_name = _resolve_student_name(student, student.id)
     grade_level = student.grade or 5
 
     return _generate_and_save_insight(
@@ -298,7 +309,7 @@ def get_latest_insight(
         if not student:
             raise HTTPException(status_code=404, detail="Không tìm thấy học sinh.")
 
-        student_name = student.email.split("@")[0]
+        student_name = _resolve_student_name(student, student_id)
         grade_level = student.grade or 5
         result = _generate_and_save_insight(student_id, student_name, grade_level, db)
 
@@ -329,7 +340,7 @@ def get_latest_insight(
     period_desc = f"{period_start_str} – {period_end_str}"
 
     student = db.query(models.User).filter(models.User.id == student_id).first()
-    student_name = student.email.split("@")[0] if student else student_id
+    student_name = _resolve_student_name(student, student_id)
 
     return schemas.ParentAiInsightResponse(
         student_id=student_id,

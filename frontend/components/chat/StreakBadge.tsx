@@ -132,7 +132,7 @@ interface StreakBadgeProps {
   /** Callback khi click vào badge */
   onClick?: () => void;
   className?: string;
-  /** Đường dẫn file lottie tùy chỉnh (mặc định /lottie/streak_flame.json hoặc /lottie/flame.json) */
+  /** Đường dẫn file lottie tùy chỉnh (mặc định /lottie/streak_flame.json) */
   lottieSrc?: string;
   /** Callback trả về số ngày streak và maxStreak sau khi tải xong để kiểm tra thành tựu */
   onStreakLoaded?: (streak: number, maxStreak?: number) => void;
@@ -457,6 +457,9 @@ export function FigmaStreakFlame({
   }
 }
 
+let cachedLottieLoaded = false;
+let cachedLottieData: object | null = null;
+
 export function StreakBadge({
   streak: initialStreak,
   maxStreak: initialMaxStreak,
@@ -467,7 +470,7 @@ export function StreakBadge({
 }: StreakBadgeProps) {
   const [fetchedStreak, setFetchedStreak] = useState<number>(0);
   const [fetchedMaxStreak, setFetchedMaxStreak] = useState<number>(0);
-  const [lottieAnimation, setLottieAnimation] = useState<object | null>(null);
+  const [lottieAnimation, setLottieAnimation] = useState<object | null>(cachedLottieData);
   const [showTooltip, setShowTooltip] = useState(false);
 
   // Derive state trực tiếp từ props hoặc từ API fetch (tránh setState trong effect)
@@ -475,11 +478,24 @@ export function StreakBadge({
   const rawMaxStreak = initialMaxStreak !== undefined ? initialMaxStreak : fetchedMaxStreak;
   const maxStreak = Math.max(rawMaxStreak, streak);
 
-  // Nếu không truyền streak từ ngoài, tự động query từ /api/metrics/summary
+  // Nếu không truyền streak từ ngoài, tự động query từ /api/metrics/summary (kèm sessionStorage cache)
   useEffect(() => {
     if (initialStreak !== undefined) {
       onStreakLoaded?.(initialStreak, maxStreak);
       return;
+    }
+
+    if (typeof window !== "undefined") {
+      try {
+        const cached = sessionStorage.getItem("sk_streak_summary");
+        if (cached) {
+          const parsed = JSON.parse(cached);
+          if (typeof parsed.current === "number") setFetchedStreak(parsed.current);
+          if (typeof parsed.max === "number") setFetchedMaxStreak(parsed.max);
+        }
+      } catch {
+        // Bỏ qua lỗi cache
+      }
     }
 
     let isMounted = true;
@@ -493,6 +509,14 @@ export function StreakBadge({
             const currentMax = data.maxStreak ?? data.max_streak ?? 0;
             setFetchedStreak(currentVal);
             setFetchedMaxStreak(currentMax);
+            try {
+              sessionStorage.setItem(
+                "sk_streak_summary",
+                JSON.stringify({ current: currentVal, max: currentMax })
+              );
+            } catch {
+              // Bỏ qua
+            }
             onStreakLoaded?.(currentVal, Math.max(currentMax, currentVal));
           }
         }
@@ -507,18 +531,27 @@ export function StreakBadge({
     };
   }, [initialStreak, maxStreak, onStreakLoaded]);
 
-  // Thử tải file Lottie hoạt hình ngọn lửa nếu có sẵn
+  // Thử tải file Lottie hoạt hình ngọn lửa nếu có sẵn (chỉ tải 1 lần mỗi phiên)
   useEffect(() => {
+    if (cachedLottieLoaded) {
+      if (cachedLottieData) setLottieAnimation(cachedLottieData);
+      return;
+    }
+
     let isMounted = true;
     const loadLottie = async () => {
-      const candidates = [lottieSrc, "/lottie/flame.json", "/lottie/fire.json"];
+      const candidates = Array.from(
+        new Set([lottieSrc, "/lottie/streak_flame.json", "/lottie/fireworks.json"].filter(Boolean))
+      );
       for (const src of candidates) {
         try {
           const res = await fetch(src);
           if (res.ok) {
             const data = await res.json();
-            if (isMounted && data && (data.layers || data.v)) {
-              setLottieAnimation(data);
+            if (data && (data.layers || data.v)) {
+              cachedLottieData = data;
+              cachedLottieLoaded = true;
+              if (isMounted) setLottieAnimation(data);
               return;
             }
           }
@@ -526,6 +559,7 @@ export function StreakBadge({
           // Bỏ qua và thử file tiếp theo
         }
       }
+      cachedLottieLoaded = true;
     };
 
     loadLottie();

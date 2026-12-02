@@ -101,8 +101,9 @@ def test_register_duplicate_username():
 # ==============================================================================
 
 @pytest.mark.parametrize("bad_username, expected_error_fragment", [
-    ("ab",       "3 đến 30"),       # Quá ngắn
-    ("a" * 31,   "3 đến 30"),       # Quá dài
+    ("ab",       "3 đến 20"),       # Quá ngắn
+    ("a" * 21,   "3 đến 20"),       # Quá dài (21 ký tự)
+    ("a" * 25,   "3 đến 20"),       # Quá dài (25 ký tự)
     ("hello world", "gạch dưới"),   # Có khoảng trắng
     ("tên@user", "gạch dưới"),      # Có ký tự đặc biệt
     ("UPPERCASE", None),            # Chữ hoa → được nhận nhưng normalize thành lowercase

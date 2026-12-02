@@ -456,7 +456,9 @@ def test_streak_leaderboard_all_and_grade():
 
         # TEST TOÀN SERVER (grade=None) với s1 là current_user
         user_s1 = {"id": s1.id, "email": s1.email, "role": s1.role}
-        board_all = metrics_router.get_streak_leaderboard(grade=None, limit=20, current_user=user_s1, db=db)
+        board_all = metrics_router.get_streak_leaderboard(
+            grade=None, limit=100, search="student_streak_s", current_user=user_s1, db=db
+        )
 
         assert board_all.scope == "ALL"
         assert board_all.grade is None
@@ -494,7 +496,9 @@ def test_streak_leaderboard_all_and_grade():
         print("[PASS] Test 8: Bảng xếp hạng Streak sắp xếp theo KỶ LỤC (max_streak) chính xác.")
 
         # TEST LỌC THEO KHỐI LỚP: grade=5
-        board_g5 = metrics_router.get_streak_leaderboard(grade=5, limit=20, current_user=user_s1, db=db)
+        board_g5 = metrics_router.get_streak_leaderboard(
+            grade=5, limit=100, search="student_streak_s", current_user=user_s1, db=db
+        )
         assert board_g5.scope == "GRADE_5"
         assert board_g5.grade == 5
 
@@ -521,7 +525,9 @@ def test_streak_leaderboard_privacy():
     s = _create_student(db, "nguyen_hoang_nam", grade=7)
     try:
         user_dict = {"id": s.id, "email": s.email, "role": s.role}
-        resp = metrics_router.get_streak_leaderboard(grade=7, limit=10, current_user=user_dict, db=db)
+        resp = metrics_router.get_streak_leaderboard(
+            grade=7, limit=100, search=s.username, current_user=user_dict, db=db
+        )
 
         my_item = next(item for item in resp.leaderboard if item.student_id == s.id)
 

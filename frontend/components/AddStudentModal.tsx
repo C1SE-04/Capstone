@@ -18,7 +18,7 @@ export default function AddStudentModal({ isOpen, onClose, onSuccess }: AddStude
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (pairingCode.length !== 6) {
-      setErrorMsg("Mã liên kết phải gồm 6 chữ số.");
+      setErrorMsg("Mã liên kết phải gồm 6 ký tự.");
       return;
     }
 
@@ -26,16 +26,43 @@ export default function AddStudentModal({ isOpen, onClose, onSuccess }: AddStude
     setErrorMsg("");
 
     try {
-      // MOCK API - Gỉa lập gọi API liên kết
-      await new Promise(resolve => setTimeout(resolve, 800));
-      
-      // Giả lập thành công nếu mã bắt đầu bằng số chẵn, thất bại nếu số lẻ
-      if (parseInt(pairingCode[0]) % 2 !== 0) {
-        throw new Error("Mã liên kết không hợp lệ hoặc đã hết hạn");
+      let token: string | undefined;
+      try {
+        const { getSession } = await import("next-auth/react");
+        const session = await getSession();
+        token = (session as { access_token?: string } | null)?.access_token;
+      } catch {
+        // Không có NextAuth SessionProvider (vd: render độc lập)
       }
 
-      // Khi có API thật, sẽ dùng mã này gọi /api/link-student
-      onSuccess("Học sinh Demo");
+      if (token) {
+        const backendUrl = process.env.NEXT_PUBLIC_BACKEND_URL || "http://127.0.0.1:8000";
+        const res = await fetch(`${backendUrl}/family/link-student`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ pairing_code: pairingCode }),
+        });
+
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          throw new Error(err.detail || "Mã liên kết không hợp lệ hoặc đã hết hạn");
+        }
+
+        const data = await res.json();
+        const studentName = data.nickname || data.email?.split("@")?.[0] || "Học sinh";
+        onSuccess(studentName);
+      } else {
+        // Fallback mock khi chưa có session: chấp nhận mã gồm 6 ký tự chữ và số
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        if (!/^[A-Z0-9]{6}$/.test(pairingCode)) {
+          throw new Error("Mã liên kết không hợp lệ hoặc đã hết hạn");
+        }
+        onSuccess("Học sinh Demo");
+      }
+
       setPairingCode("");
       onClose();
     } catch (err) {
@@ -50,7 +77,7 @@ export default function AddStudentModal({ isOpen, onClose, onSuccess }: AddStude
       <div className="bg-white rounded-3xl shadow-2xl p-8 w-full max-w-sm animate-in zoom-in-95 duration-200 border border-[#F1CCA6]">
         <h3 className="text-xl font-bold text-[#8C4905] mb-2">Thêm học sinh</h3>
         <p className="text-sm text-[#C1762A] mb-6 leading-relaxed">
-          Nhập mã liên kết 6 chữ số từ thiết bị của con bạn để bắt đầu theo dõi.
+          Nhập mã liên kết 6 ký tự (gồm chữ và số) từ thiết bị của con bạn để bắt đầu theo dõi.
         </p>
 
         <form onSubmit={handleSubmit}>
@@ -63,11 +90,11 @@ export default function AddStudentModal({ isOpen, onClose, onSuccess }: AddStude
               maxLength={6}
               value={pairingCode}
               onChange={(e) => {
-                const val = e.target.value.replace(/[^0-9]/g, ""); // Chỉ cho nhập số
+                const val = e.target.value.replace(/[^a-zA-Z0-9]/g, "").toUpperCase();
                 setPairingCode(val);
                 setErrorMsg("");
               }}
-              placeholder="Ví dụ: 123456"
+              placeholder="Ví dụ: A3F9B2"
               disabled={isLoading}
               className="w-full px-4 py-3 rounded-xl bg-[#F7ECE1] text-3xl tracking-[0.3em] font-black text-center text-[#C1762A] placeholder:text-[#F1CCA6] placeholder:tracking-normal placeholder:font-normal placeholder:text-base border border-transparent focus:outline-none focus:ring-2 focus:ring-[#F7AD62] disabled:opacity-60 transition-all"
             />

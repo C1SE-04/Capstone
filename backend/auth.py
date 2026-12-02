@@ -1,11 +1,30 @@
 # auth.py
-from datetime import datetime, timedelta
 import hashlib
-from passlib.context import CryptContext
-from jose import jwt
+import os
+import pathlib
 import secrets
+import warnings
+from datetime import datetime, timedelta
+from dotenv import load_dotenv
+from jose import jwt
+from passlib.context import CryptContext
 
-SECRET_KEY = "06KARAOKE-10-OTOKE"
+_env_path = pathlib.Path(__file__).resolve().parent / ".env"
+load_dotenv(dotenv_path=_env_path)
+
+_env_secret = os.getenv("SECRET_KEY", "").strip()
+if not _env_secret:
+    if os.getenv("ENVIRONMENT", "").strip().lower() == "production":
+        raise RuntimeError(
+            "Thiếu biến môi trường SECRET_KEY bắt buộc trong môi trường production."
+        )
+    warnings.warn(
+        "[auth] Chưa cấu hình SECRET_KEY trong .env; dùng khóa tạm ngẫu nhiên cho phiên hiện tại.",
+        RuntimeWarning,
+    )
+    _env_secret = secrets.token_urlsafe(32)
+
+SECRET_KEY = _env_secret
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 30
 REFRESH_TOKEN_EXPIRE_DAYS = 7

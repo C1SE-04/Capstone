@@ -278,7 +278,7 @@ export default function MonitorPage() {
     );
   }
 
-  const displayName = selectedStudent.nickname || selectedStudent.email.split("@")[0];
+  const displayName = selectedStudent.nickname || selectedStudent.username || selectedStudent.email?.split("@")?.[0] || "Học sinh";
 
   return (
     <div className="max-w-5xl mx-auto animate-in fade-in duration-500 pb-10">
@@ -305,7 +305,7 @@ export default function MonitorPage() {
                   <span>Cấp lại mật khẩu</span>
                 </button>
               </div>
-              <p className="text-sm text-[#C1762A] mt-1">{selectedStudent.email}</p>
+              <p className="text-sm text-[#C1762A] mt-1">{selectedStudent.email || (selectedStudent.username ? `@${selectedStudent.username}` : "")}</p>
             </div>
           </div>
         </div>

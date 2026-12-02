@@ -15,4 +15,5 @@ export interface Conversation {
   title: string;
   date: string;
   messages: Message[];
+  messagesLoaded?: boolean;
 }

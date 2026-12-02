@@ -63,21 +63,21 @@ def test_independence_scoring_algorithm():
     assert "Tự lập xuất sắc" in res0["level"]
     print(f"[OK] 0 gợi ý: {res0['score']}đ ({res0['level']})")
 
-    # 1 gợi ý: 90đ
+    # 1 gợi ý: 95đ
     res1 = calculate_independence_score(hints_used=1, not_understood_count=0)
-    assert res1["score"] == 90
+    assert res1["score"] == 95
     print(f"[OK] 1 gợi ý: {res1['score']}đ")
 
-    # 2 gợi ý: 80đ (ngưỡng >= 80 là Tự lập xuất sắc)
+    # 2 gợi ý: 90đ (ngưỡng >= 80 là Tự lập xuất sắc)
     res2 = calculate_independence_score(hints_used=2, not_understood_count=0)
-    assert res2["score"] == 80
+    assert res2["score"] == 90
     assert "Tự lập xuất sắc" in res2["level"]
     print(f"[OK] 2 gợi ý: {res2['score']}đ ({res2['level']})")
 
-    # AC2: Bấm 'Chưa hiểu' 3 lần, dùng 2 hints: 100 - (2*10) - (3*15) = 35đ
+    # AC2: Bấm 'Chưa hiểu' 3 lần, dùng 2 hints: 100 - (2*5) - (3*10) = 60đ
     res_ac2 = calculate_independence_score(hints_used=2, not_understood_count=3)
-    assert res_ac2["score"] == 35
-    assert "Cần thêm hỗ trợ" in res_ac2["level"]
+    assert res_ac2["score"] == 60
+    assert "Tự lập tốt" in res_ac2["level"]
     print(f"[OK] AC2: 2 hints + 3 lần Chưa hiểu = {res_ac2['score']}đ ({res_ac2['level']})")
 
 
@@ -113,7 +113,7 @@ def test_post_independence_api():
         assert res.status_code == 201, f"Status code: {res.status_code}, {res.text}"
         data = res.json()
         assert data["success"] is True
-        assert data["data"]["score"] == 90
+        assert data["data"]["score"] == 95
         assert data["data"]["student_id"] == TEST_STUDENT_ID
         assert data["data"]["hints_used"] == 1
 
@@ -124,7 +124,7 @@ def test_post_independence_api():
             .first()
         )
         assert db_record is not None
-        assert db_record.score == 90
+        assert db_record.score == 95
         print(f"[OK] POST /independence thành công, bản ghi đã lưu vào DB với điểm = {db_record.score}")
 
         # Kiểm tra stats đã được reset hint_count
@@ -171,8 +171,8 @@ def test_chat_comprehension_understood_flow():
         assert "independence" in res_data
         assert res_data["independence"] is not None
 
-        # 100 - (2*10) - (1*15) = 65đ
-        expected_score = 65
+        # 100 - (2*5) - (1*10) = 80đ
+        expected_score = 80
         assert res_data["independence"]["score"] == expected_score
         assert res_data["independence"]["hints_used"] == 2
         assert res_data["independence"]["not_understood_count"] == 1

@@ -292,4 +292,22 @@ math-field::part(menu-toggle) {
   display: none !important;
 }
 
+/* Tối ưu hóa in / Xuất PDF đa trang cho các trang Dashboard Admin & Phụ huynh */
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 10mm 12mm;
+  }
+
+  html,
+  body {
+    height: auto !important;
+    max-height: none !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+}
+
 

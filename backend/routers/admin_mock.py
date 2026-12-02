@@ -1,12 +1,14 @@
 # routers/admin_mock.py
-# US 7.3 - Task T7.31: Router Mock Data /admin/mock/... cho Admin Portal
+# US 7.3 - Task T7.31: Router Legacy & Hybrid /admin/mock/... + /admin/... cho Admin Portal
 #
-# Mục tiêu:
-# - Cung cấp bộ API RESTful giả lập (/admin/mock/...) với Pydantic Schemas bám sát
-#   các bảng users, safety_logs, metrics trong Database.
-# - Dữ liệu thực tế: KPI tổng quan, DAU/MAU, token AI, danh sách học sinh - phụ huynh
-#   kèm điểm tự lập, nhật ký an toàn Safety Agent, học liệu và cấu hình AI.
-# - Cho phép Frontend chỉ cần đổi cờ hoặc prefix URL là tích hợp mượt mà với API thật.
+# Phân tách rõ 2 nhóm endpoint trong file này:
+# 1. Đã kết nối DB Neon thật:
+#    - `/admin/logs` & `/admin/mock/logs` (truy vấn OrchestratorLog + User)
+#    - `/admin/curriculum/*` & `/admin/mock/curriculum/*` (truy vấn & đồng bộ VietJack -> CurriculumTopic)
+# 2. Mock in-memory phục vụ tương thích ngược & test_admin_mock.py (khi không dùng Admin Hub DB thật):
+#    - `/admin/mock/overview`, `/admin/mock/metrics/*`, `/admin/mock/users*`,
+#      `/admin/mock/safety/*`, `/admin/mock/content/topics*`, `/admin/mock/settings`
+#    (Trang `/admin/settings` thực tế đã chuyển hoàn toàn sang router `admin_settings.py`: `/admin/settings*`).
 
 import uuid
 from datetime import datetime, timedelta, timezone

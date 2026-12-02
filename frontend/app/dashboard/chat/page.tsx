@@ -35,9 +35,26 @@ function getOnlineServerSnapshot() {
   return true;
 }
 
+const HIDDEN_PROMPTS = [
+  "Hoc sinh chua hieu cach giai thich tren. Hay giai thich lai theo cach khac, don gian va de hieu hon.",
+  "Hoc sinh van chua hieu sau nhieu lan giai thich. Hay dua ra dap an chinh xac va giai thich tung buoc that ro rang.",
+];
+
+function mapBackendMessages(rawMessages: any[] = []): Message[] {
+  return rawMessages
+    .map((m: any) => ({
+      id: m.id,
+      role: (m.sender_type === "USER" ? "user" : "assistant") as "user" | "assistant",
+      content: m.content,
+      attachment_url: m.attachment_url || undefined,
+      created_at: m.created_at,
+    }))
+    .filter((m) => !(m.role === "user" && HIDDEN_PROMPTS.includes((m.content || "").trim())));
+}
+
 export default function ChatPage() {
   const router = useRouter();
-  const { data: session } = useSession();
+  const { data: session, status: sessionStatus } = useSession();
 
   // Chặn tuyệt đối Quản trị viên (ADMIN) vào chat, đẩy thẳng về /admin
   useEffect(() => {
@@ -190,63 +207,103 @@ export default function ChatPage() {
     getOnlineServerSnapshot,
   );
 
-  // 1. Khôi phục danh sách conversations từ DB khi người dùng truy cập
+  const loadingSessionIdsRef = useRef<Set<string>>(new Set());
+  const conversationsRef = useRef<Conversation[]>(conversations);
+  conversationsRef.current = conversations;
+  const accessToken = (session as { access_token?: string } | null)?.access_token;
+
+  // 1. Khôi phục danh sách conversations nhẹ (?include_messages=false) + hiển thị tức thì từ sessionStorage
   //    KHÔNG khôi phục activeChatId → luôn bắt đầu bằng New Chat trống hoàn toàn
   useEffect(() => {
+    if (typeof window === "undefined") return;
+    if (sessionStatus === "loading") return;
+
+    if (!accessToken) {
+      setIsHydrated(true);
+      return;
+    }
+
+    const cacheKey = `sk_sessions_cache_${userId}`;
+    try {
+      const cachedRaw = sessionStorage.getItem(cacheKey);
+      if (cachedRaw) {
+        const cachedList = JSON.parse(cachedRaw);
+        if (Array.isArray(cachedList) && cachedList.length > 0) {
+          setConversations((prev) =>
+            prev.length > 0
+              ? prev
+              : cachedList.map((s: any) => ({
+                  id: s.id,
+                  title: s.title || "Phòng chat",
+                  date: s.date || "",
+                  messages: [],
+                  messagesLoaded: false,
+                }))
+          );
+          setIsHydrated(true);
+        }
+      }
+    } catch {
+      // Bỏ qua lỗi cache sessionStorage
+    }
+
     let isMounted = true;
     const fetchSessions = async () => {
       try {
-        const { getSession } = await import("next-auth/react");
-        const nextAuthSession = await getSession();
-        const token = (nextAuthSession as { access_token?: string } | null)
-          ?.access_token;
+        const BACKEND_URL =
+          process.env.NEXT_PUBLIC_BACKEND_URL || "http://127.0.0.1:8000";
+        const res = await authFetch(`${BACKEND_URL}/sessions?include_messages=false`, {
+          headers: { Authorization: `Bearer ${accessToken}` },
+        });
 
-        if (token) {
-          const BACKEND_URL =
-            process.env.NEXT_PUBLIC_BACKEND_URL || "http://127.0.0.1:8000";
-          // T6.13: dùng authFetch để tự refresh khi SESSION_STALE
-          const res = await authFetch(`${BACKEND_URL}/sessions`, {
-            headers: { Authorization: `Bearer ${token}` },
-          });
+        if (res.status === 401 && isMounted) {
+          const { signOut } = await import("next-auth/react");
+          signOut({ callbackUrl: "/" });
+          return;
+        }
 
-          if (res.status === 401 && isMounted) {
-            const { signOut } = await import("next-auth/react");
-            signOut({ callbackUrl: "/" });
-            return;
-          }
-
-          if (res.ok && isMounted) {
-            const data = await res.json();
-            if (Array.isArray(data) && data.length > 0) {
-              // Danh sach cac prompt ngam can loc bo khi hien thi lai lich su
-              const HIDDEN_PROMPTS = [
-                "Hoc sinh chua hieu cach giai thich tren. Hay giai thich lai theo cach khac, don gian va de hieu hon.",
-                "Hoc sinh van chua hieu sau nhieu lan giai thich. Hay dua ra dap an chinh xac va giai thich tung buoc that ro rang.",
-              ];
-              const loadedConvs = data.map((sess: any) => ({
+        if (res.ok && isMounted) {
+          const data = await res.json();
+          if (Array.isArray(data) && data.length > 0) {
+            setConversations((prev) => {
+              const prevMap = new Map(prev.map((c) => [c.id, c]));
+              return data.map((sess: any) => {
+                const existing = prevMap.get(sess.id);
+                if (existing?.messagesLoaded) {
+                  return {
+                    ...existing,
+                    title: sess.title || existing.title || "Phòng chat",
+                    date: new Date(sess.updated_at).toLocaleDateString("vi-VN"),
+                  };
+                }
+                return {
+                  id: sess.id,
+                  title: sess.title || "Phòng chat",
+                  date: new Date(sess.updated_at).toLocaleDateString("vi-VN"),
+                  messages: [],
+                  messagesLoaded: false,
+                };
+              });
+            });
+            try {
+              const liteCache = data.map((sess: any) => ({
                 id: sess.id,
                 title: sess.title || "Phòng chat",
                 date: new Date(sess.updated_at).toLocaleDateString("vi-VN"),
-                messages: (sess.messages || [])
-                  .map((m: any) => ({
-                    id: m.id,
-                    role: m.sender_type === "USER" ? "user" : "assistant",
-                    content: m.content,
-                    attachment_url: m.attachment_url || undefined,
-                    created_at: m.created_at,
-                  }))
-                  // Loc bo cac prompt ngam de khong bi lo khi reload trang
-                  .filter((m: any) => !(
-                    m.role === "user" && HIDDEN_PROMPTS.includes(m.content.trim())
-                  )),
               }));
-              setConversations(loadedConvs);
-            } else {
-              setConversations([]);
+              sessionStorage.setItem(cacheKey, JSON.stringify(liteCache));
+            } catch {
+              // Bỏ qua lỗi quota sessionStorage
             }
-            // Luôn bắt đầu với New Chat trống (không restore activeChatId)
-            setActiveChatId(null);
+          } else {
+            setConversations([]);
+            try {
+              sessionStorage.removeItem(cacheKey);
+            } catch {
+              // Bỏ qua
+            }
           }
+          setActiveChatId(null);
         }
       } catch (e) {
         console.error("Lỗi đọc dữ liệu từ Server:", e);
@@ -259,7 +316,7 @@ export default function ChatPage() {
     return () => {
       isMounted = false;
     };
-  }, []);
+  }, [accessToken, sessionStatus, userId]);
 
   // Cuộc trò chuyện hiện tại đang được chọn
   const currentConversation = conversations.find((c) => c.id === activeChatId);
@@ -279,13 +336,54 @@ export default function ChatPage() {
       }));
   }, [currentConversation]);
 
-  // Handler: Chọn phiên chat từ Sidebar
+  // Handler: Chọn phiên chat từ Sidebar (lazy-load chi tiết tin nhắn khi cần)
   // Tăng selectedChatKey để ChatWindow nhận biết và scroll xuống tin nhắn mới nhất
-  const handleSelectChat = (id: string) => {
-    setActiveChatId(id);
-    setSelectedChatKey((prev) => prev + 1);
-    setIsMobileOpen(false);
-  };
+  const handleSelectChat = useCallback(
+    async (id: string) => {
+      setActiveChatId(id);
+      setSelectedChatKey((prev) => prev + 1);
+      setIsMobileOpen(false);
+
+      const target = conversationsRef.current.find((c) => c.id === id);
+      if (
+        target &&
+        target.messagesLoaded === false &&
+        !id.startsWith("c-") &&
+        accessToken &&
+        !loadingSessionIdsRef.current.has(id)
+      ) {
+        loadingSessionIdsRef.current.add(id);
+        try {
+          const BACKEND_URL =
+            process.env.NEXT_PUBLIC_BACKEND_URL || "http://127.0.0.1:8000";
+          const res = await authFetch(`${BACKEND_URL}/sessions/${id}`, {
+            headers: { Authorization: `Bearer ${accessToken}` },
+          });
+          if (res.ok) {
+            const detail = await res.json();
+            const mappedMsgs = mapBackendMessages(detail.messages || []);
+            setConversations((prev) =>
+              prev.map((c) =>
+                c.id === id
+                  ? {
+                      ...c,
+                      messages: mappedMsgs,
+                      messagesLoaded: true,
+                    }
+                  : c
+              )
+            );
+            setSelectedChatKey((prev) => prev + 1);
+          }
+        } catch (e) {
+          console.warn("[handleSelectChat] Lỗi tải chi tiết phiên chat:", e);
+        } finally {
+          loadingSessionIdsRef.current.delete(id);
+        }
+      }
+    },
+    [accessToken]
+  );
 
   // Handler: Bấm nút "+ new chat" -> chuyển sang khung chat trống
   const handleNewChat = () => {
@@ -542,6 +640,7 @@ export default function ChatPage() {
       id: botMessageId,
       role: "assistant",
       content: "",
+      isAnswerRevealed: true,
     };
     setConversations((prev) =>
       prev.map((c) =>
@@ -582,7 +681,7 @@ export default function ChatPage() {
       const decoder = new TextDecoder();
       let aiText = "";
       let lastEmotion: string | undefined = undefined;
-      let isAnswerRevealedFlag = false;
+      let isAnswerRevealedFlag = true;
       let isDone = false;
       while (!isDone) {
         const { value, done } = await reader.read();
@@ -906,7 +1005,8 @@ export default function ChatPage() {
 
     // US 11.1 (AC 2): Ở khung chat học sinh, ngay sau khi AI vừa trả lời xong, bấm gửi câu hỏi mới dưới 5 giây.
     // Hệ thống không gửi đi, hiển thị ngay lời nhắc nhở sư phạm yêu cầu đọc kỹ gợi ý trước khi hỏi tiếp và không trừ lượt hỏi.
-    if (lastAiFinishedAtRef.current > 0) {
+    // Bỏ qua cooldown 5s nếu học sinh đang gửi giải thích từ luồng "Chưa hiểu" (isExplanation = true).
+    if (!isExplanation && lastAiFinishedAtRef.current > 0) {
       const elapsedSec = (Date.now() - lastAiFinishedAtRef.current) / 1000;
       if (elapsedSec < 5) {
         const remainingCooldown = Math.ceil(5 - elapsedSec);
@@ -1009,6 +1109,7 @@ export default function ChatPage() {
         title,
         date: nowStr,
         messages: [userMsg],
+        messagesLoaded: true,
       };
 
       setConversations((prev) => [newConv, ...prev]);

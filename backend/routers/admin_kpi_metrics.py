@@ -13,6 +13,7 @@ Cung cấp 8 endpoints chuyên biệt phục vụ Admin System KPI Dashboard:
   +. GET /admin/kpi/export           : Xuất toàn bộ báo cáo KPI dạng CSV / JSON
 """
 
+import asyncio
 import csv
 import io
 import json
@@ -420,13 +421,25 @@ async def get_kpi_overview(
     """
     now = datetime.now(timezone.utc)
     start_of_today, _ = _vn_day_start_utc(0)
+    start_of_yesterday, _ = _vn_day_start_utc(1)
 
-    # 1. Đọc số liệu tích lũy hôm nay theo giờ VN (00:00 UTC+7) + live unsaved delta trong bộ đệm
-    rows = (
+    # 1. Đọc số liệu tích lũy hôm nay và hôm qua trong 1 query duy nhất (giảm RTT DB)
+    recent_rows = (
         db.query(models.SystemMetricsHourly)
-        .filter(models.SystemMetricsHourly.bucket_timestamp >= start_of_today)
+        .filter(models.SystemMetricsHourly.bucket_timestamp >= start_of_yesterday)
         .all()
     )
+    rows = []
+    yesterday_requests = 0
+    for r in recent_rows:
+        ts = r.bucket_timestamp
+        if ts.tzinfo is None:
+            ts = ts.replace(tzinfo=timezone.utc)
+        if ts >= start_of_today:
+            rows.append(r)
+        else:
+            yesterday_requests += int(r.total_requests or 0)
+
     live_snap = get_live_accumulator_snapshot()
 
     db_requests = sum(r.total_requests for r in rows)
@@ -442,16 +455,6 @@ async def get_kpi_overview(
     tot_other = db_other + live_snap["other_requests"]
 
     # So sánh tăng trưởng thực tế với ngày hôm qua theo giờ VN
-    start_of_yesterday, _ = _vn_day_start_utc(1)
-    yesterday_requests = (
-        db.query(func.sum(models.SystemMetricsHourly.total_requests))
-        .filter(
-            models.SystemMetricsHourly.bucket_timestamp >= start_of_yesterday,
-            models.SystemMetricsHourly.bucket_timestamp < start_of_today,
-        )
-        .scalar()
-        or 0
-    )
     if yesterday_requests > 0:
         requests_growth_pct = round(((tot_requests - yesterday_requests) / yesterday_requests) * 100, 1)
     else:
@@ -511,9 +514,11 @@ async def get_kpi_overview(
     redis_tpm = 0
     if redis:
         try:
-            val_rpm = await redis.get(f"rpm:{m_bucket}")
+            val_rpm, val_tpm = await asyncio.gather(
+                redis.get(f"rpm:{m_bucket}"),
+                redis.get(f"tpm:{m_bucket}"),
+            )
             redis_rpm = int(val_rpm) if val_rpm else 0
-            val_tpm = await redis.get(f"tpm:{m_bucket}")
             redis_tpm = int(val_tpm) if val_tpm else 0
         except Exception:
             pass

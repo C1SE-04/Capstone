@@ -15,6 +15,7 @@ import { cn } from "@/lib/utils";
 import { BookmarkItem } from "@/types/bookmark";
 import { ImageZoomModal } from "@/components/chat/ImageZoomModal";
 import { cleanLatexForDisplay } from "@/lib/latex";
+import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 
 interface FlashcardItemProps {
   bookmark: BookmarkItem;
@@ -29,6 +30,7 @@ export function FlashcardItem({
 }: FlashcardItemProps) {
   const [isZoomOpen, setIsZoomOpen] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
+  const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
 
   const formattedDate = bookmark.created_at
     ? new Date(bookmark.created_at).toLocaleDateString("vi-VN", {
@@ -40,14 +42,17 @@ export function FlashcardItem({
 
   const isPerfectScore = bookmark.independence_score === 100;
 
-  const handleDeleteClick = async () => {
+  const handleDeleteClick = () => {
     if (isDeleting) return;
-    const confirmed = window.confirm("Em có chắc chắn muốn xóa bài toán này khỏi Sổ tay không?");
-    if (!confirmed) return;
+    setIsDeleteModalOpen(true);
+  };
 
+  const handleConfirmDelete = async () => {
+    if (isDeleting) return;
     try {
       setIsDeleting(true);
       await onDelete(bookmark.id);
+      setIsDeleteModalOpen(false);
     } finally {
       setIsDeleting(false);
     }
@@ -194,6 +199,21 @@ export function FlashcardItem({
           onClose={() => setIsZoomOpen(false)}
         />
       )}
+
+      {/* Modal xác nhận xóa bài toán khỏi Sổ tay */}
+      <ConfirmDialog
+        isOpen={isDeleteModalOpen}
+        onClose={() => setIsDeleteModalOpen(false)}
+        onConfirm={handleConfirmDelete}
+        title="Xóa bài toán khỏi Sổ tay?"
+        description="Em có chắc chắn muốn xóa bài toán này khỏi Sổ tay không?"
+        previewLabel="Bài toán đang chọn:"
+        previewText={displayTitle}
+        confirmLabel="Xác nhận xóa"
+        loadingLabel="Đang xóa..."
+        isLoading={isDeleting}
+        variant="danger"
+      />
     </>
   );
 }

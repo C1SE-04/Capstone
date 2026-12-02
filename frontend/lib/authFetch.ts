@@ -14,6 +14,7 @@
 
 export interface RefreshResult {
   token: string;
+  refresh_token?: string;
   grade?: number;
 }
 
@@ -21,7 +22,7 @@ export interface RefreshResult {
 export type UpdateSessionFn = (data?: any) => Promise<any>;
 
 let pendingRefresh: Promise<RefreshResult | null> | null = null;
-let lastRefreshTime = 0;
+let lastRefreshTime = Date.now();
 
 /**
  * Hàm chủ động làm mới session (gọi khi tab được focus hoặc khi cần đồng bộ giữa tab thường và tab ẩn danh).
@@ -31,8 +32,8 @@ export async function refreshSession(
   force = false
 ): Promise<RefreshResult | null> {
   const now = Date.now();
-  // Giới hạn tần suất: tối thiểu 2 giây giữa các lần refresh để tránh spam request
-  if (!force && now - lastRefreshTime < 2000) {
+  // Giới hạn tần suất: tối thiểu 60 giây giữa các lần refresh không bắt buộc để tránh spam request khi chuyển tab
+  if (!force && now - lastRefreshTime < 60000) {
     return pendingRefresh || null;
   }
 
@@ -131,6 +132,7 @@ async function doRefresh(
           }
           return {
             token: newAccessToken,
+            refresh_token: newRefreshToken,
             grade: newGrade !== undefined ? Number(newGrade) : undefined,
           };
         }

@@ -168,9 +168,11 @@ export function UnderstandingButtons({
         </button>
 
         {/* Nhan trang thai nho */}
-        {notUnderstoodCount === 1 && !isLoading && (
+        {notUnderstoodCount === 1 && (
           <span className="text-xs text-[#8C4905]/70 italic animate-in fade-in duration-200">
-            AI đang giải thích lại theo cách khác…
+            {isLoading
+              ? "AI đang giải thích lại theo cách khác…"
+              : "Nhấn \"Chưa hiểu\" lần nữa nếu bạn muốn hỏi cụ thể chỗ chưa hiểu."}
           </span>
         )}
         {notUnderstoodCount >= 2 && notUnderstoodCount < 5 && (

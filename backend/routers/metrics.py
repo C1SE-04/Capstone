@@ -8,14 +8,21 @@ from sqlalchemy.orm import Session
 from sqlalchemy import func, cast, Date, extract
 from datetime import date, datetime, timedelta, timezone
 from typing import Optional, List
+import collections
 import models
 import schemas
 import dependencies
 from database import get_db
+from services.rate_limiter_service import enforce_parent_metrics_rate_limit
 
 router = APIRouter(tags=["Metrics"])
 
 IDLE_THRESHOLD_SECONDS = 600  # 10 phút (US 6.3: sau 10 phút không tương tác là tính idle)
+
+
+def _to_epoch(dt: datetime) -> float:
+    """Chuyển datetime sang epoch timestamp an toàn cho cả aware và naive datetimes."""
+    return dt.timestamp() if dt.tzinfo else dt.replace(tzinfo=timezone.utc).timestamp()
 
 
 def update_session_active_interval(
@@ -102,17 +109,18 @@ def _verify_access_to_student(current_user: dict, student_id: str, db: Session):
     """
     Kiểm tra quyền truy cập dữ liệu của một học sinh.
     - STUDENT chỉ xem được chính mình.
-    - MONITOR chỉ xem được học sinh đã liên kết.
+    - MONITOR / PARENT chỉ xem được học sinh đã liên kết.
+    - ADMIN và mọi role khác bị cấm tuyệt đối (403 Forbidden).
     """
-    role = current_user["role"]
-    uid = current_user["id"]
+    role = current_user.get("role")
+    uid = current_user.get("id")
 
     if role == "STUDENT":
         if uid != student_id:
             raise HTTPException(status_code=403, detail="Bạn chỉ được xem dữ liệu của chính mình.")
         return
 
-    if role == "MONITOR":
+    if role in ("MONITOR", "PARENT"):
         link = (
             db.query(models.ParentStudentLink)
             .filter(
@@ -215,6 +223,70 @@ def restart_study_session(
     )
 
 
+def _query_study_time_by_day(
+    db: Session,
+    student_id: str,
+    range_start: date,
+    range_end: date,
+) -> dict[str, int]:
+    """Lấy tổng số phút học thực tế theo ngày trong khoảng [range_start, range_end], tránh subquery NOT IN chậm."""
+    interval_rows = (
+        db.query(
+            cast(models.SessionActiveInterval.start_time, Date).label("day"),
+            func.coalesce(func.sum(models.SessionActiveInterval.active_seconds), 0).label("total_seconds"),
+        )
+        .filter(
+            models.SessionActiveInterval.user_id == student_id,
+            cast(models.SessionActiveInterval.start_time, Date) >= range_start,
+            cast(models.SessionActiveInterval.start_time, Date) <= range_end,
+        )
+        .group_by(cast(models.SessionActiveInterval.start_time, Date))
+        .all()
+    )
+
+    session_rows = (
+        db.query(
+            models.Session.id,
+            cast(models.Session.created_at, Date).label("day"),
+            models.Session.created_at,
+            models.Session.updated_at,
+        )
+        .filter(
+            models.Session.user_id == student_id,
+            cast(models.Session.created_at, Date) >= range_start,
+            cast(models.Session.created_at, Date) <= range_end,
+        )
+        .all()
+    )
+
+    data_map: dict[str, int] = {}
+    for r in interval_rows:
+        d_str = str(r.day)
+        secs = float(r.total_seconds or 0)
+        data_map[d_str] = data_map.get(d_str, 0) + max(0, round(secs / 60))
+
+    if session_rows:
+        session_ids_in_range = [r.id for r in session_ids] if False else [r.id for r in session_rows]
+        recorded_sids = {
+            r[0]
+            for r in db.query(models.SessionActiveInterval.session_id)
+            .filter(models.SessionActiveInterval.session_id.in_(session_ids_in_range))
+            .distinct()
+            .all()
+        }
+        legacy_secs_by_day: dict[str, float] = {}
+        for r in session_rows:
+            if r.id not in recorded_sids and r.updated_at and r.created_at:
+                d_str = str(r.day)
+                legacy_secs_by_day[d_str] = legacy_secs_by_day.get(d_str, 0.0) + (
+                    _to_epoch(r.updated_at) - _to_epoch(r.created_at)
+                )
+        for d_str, secs in legacy_secs_by_day.items():
+            data_map[d_str] = data_map.get(d_str, 0) + max(0, round(secs / 60))
+
+    return data_map
+
+
 @router.get("/metrics/study-time")
 def get_study_time_metrics(
     student_id: str = Query(..., description="ID của học sinh cần xem"),
@@ -222,6 +294,7 @@ def get_study_time_metrics(
     start_date: Optional[date] = Query(None, description="Ngày bắt đầu (YYYY-MM-DD), mặc định là đầu tuần/tháng hiện tại"),
     current_user: dict = Depends(dependencies.get_current_user),
     db: Session = Depends(get_db),
+    _rate_limit: None = Depends(enforce_parent_metrics_rate_limit),
 ):
     """
     Task #168: Sửa API api/metrics:
@@ -244,60 +317,7 @@ def get_study_time_metrics(
             week_start = today - timedelta(days=today.weekday())
 
         week_end = week_start + timedelta(days=6)  # Chủ Nhật
-
-        # 1. Query tổng active_seconds từ session_active_intervals (Task #168)
-        interval_rows = (
-            db.query(
-                cast(models.SessionActiveInterval.start_time, Date).label("day"),
-                func.coalesce(func.sum(models.SessionActiveInterval.active_seconds), 0).label("total_seconds"),
-            )
-            .filter(
-                models.SessionActiveInterval.user_id == student_id,
-                cast(models.SessionActiveInterval.start_time, Date) >= week_start,
-                cast(models.SessionActiveInterval.start_time, Date) <= week_end,
-            )
-            .group_by(cast(models.SessionActiveInterval.start_time, Date))
-            .all()
-        )
-
-        # 2. Hỗ trợ phiên cũ chưa có khoảng active (fallback legacy)
-        recorded_session_subquery = (
-            db.query(models.SessionActiveInterval.session_id)
-            .filter(models.SessionActiveInterval.user_id == student_id)
-            .distinct()
-        )
-
-        legacy_rows = (
-            db.query(
-                cast(models.Session.created_at, Date).label("day"),
-                func.coalesce(
-                    func.sum(
-                        func.extract("epoch", models.Session.updated_at)
-                        - func.extract("epoch", models.Session.created_at)
-                    ),
-                    0,
-                ).label("total_seconds"),
-            )
-            .filter(
-                models.Session.user_id == student_id,
-                cast(models.Session.created_at, Date) >= week_start,
-                cast(models.Session.created_at, Date) <= week_end,
-                ~models.Session.id.in_(recorded_session_subquery),
-            )
-            .group_by(cast(models.Session.created_at, Date))
-            .all()
-        )
-
-        data_map: dict[str, int] = {}
-        for r in interval_rows:
-            d_str = str(r.day)
-            secs = float(r.total_seconds or 0)
-            data_map[d_str] = data_map.get(d_str, 0) + max(0, round(secs / 60))
-
-        for r in legacy_rows:
-            d_str = str(r.day)
-            secs = float(r.total_seconds or 0)
-            data_map[d_str] = data_map.get(d_str, 0) + max(0, round(secs / 60))
+        data_map = _query_study_time_by_day(db, student_id, week_start, week_end)
 
         # Sinh đủ 7 ngày, ngày nào không có thì = 0
         daily_data = []
@@ -327,58 +347,7 @@ def get_study_time_metrics(
         else:
             month_end = month_start.replace(month=month_start.month + 1, day=1) - timedelta(days=1)
 
-        # 1. Query tổng active_seconds từ session_active_intervals (Task #168)
-        interval_rows = (
-            db.query(
-                cast(models.SessionActiveInterval.start_time, Date).label("day"),
-                func.coalesce(func.sum(models.SessionActiveInterval.active_seconds), 0).label("total_seconds"),
-            )
-            .filter(
-                models.SessionActiveInterval.user_id == student_id,
-                cast(models.SessionActiveInterval.start_time, Date) >= month_start,
-                cast(models.SessionActiveInterval.start_time, Date) <= month_end,
-            )
-            .group_by(cast(models.SessionActiveInterval.start_time, Date))
-            .all()
-        )
-
-        recorded_session_subquery = (
-            db.query(models.SessionActiveInterval.session_id)
-            .filter(models.SessionActiveInterval.user_id == student_id)
-            .distinct()
-        )
-
-        legacy_rows = (
-            db.query(
-                cast(models.Session.created_at, Date).label("day"),
-                func.coalesce(
-                    func.sum(
-                        func.extract("epoch", models.Session.updated_at)
-                        - func.extract("epoch", models.Session.created_at)
-                    ),
-                    0,
-                ).label("total_seconds"),
-            )
-            .filter(
-                models.Session.user_id == student_id,
-                cast(models.Session.created_at, Date) >= month_start,
-                cast(models.Session.created_at, Date) <= month_end,
-                ~models.Session.id.in_(recorded_session_subquery),
-            )
-            .group_by(cast(models.Session.created_at, Date))
-            .all()
-        )
-
-        data_map: dict[str, int] = {}
-        for r in interval_rows:
-            d_str = str(r.day)
-            secs = float(r.total_seconds or 0)
-            data_map[d_str] = data_map.get(d_str, 0) + max(0, round(secs / 60))
-
-        for r in legacy_rows:
-            d_str = str(r.day)
-            secs = float(r.total_seconds or 0)
-            data_map[d_str] = data_map.get(d_str, 0) + max(0, round(secs / 60))
+        data_map = _query_study_time_by_day(db, student_id, month_start, month_end)
 
         # Gom lại theo tuần trong tháng
         weekly_buckets: dict[int, dict] = {}
@@ -417,6 +386,7 @@ def get_metrics_alias(
     start_date: Optional[date] = Query(None, description="Ngày bắt đầu (YYYY-MM-DD)"),
     current_user: dict = Depends(dependencies.get_current_user),
     db: Session = Depends(get_db),
+    _rate_limit: None = Depends(enforce_parent_metrics_rate_limit),
 ):
     """Alias cho /metrics/study-time để tương thích với mọi router path."""
     return get_study_time_metrics(
@@ -547,15 +517,19 @@ def get_streak_leaderboard(
     - Tối ưu hóa truy vấn dạng batch (tránh N+1 queries).
     - Sắp xếp: Kỷ lục chuỗi ngày học (max_streak) giảm dần, số ngày streak hiện tại giảm dần.
     """
+    grade_val = grade if isinstance(grade, int) and not isinstance(grade, bool) else None
+    limit_val = limit if isinstance(limit, int) and not isinstance(limit, bool) else 50
+    search_val = search if isinstance(search, str) else None
+
     query = db.query(models.User).filter(models.User.role == "STUDENT")
-    if grade is not None:
-        query = query.filter(models.User.grade == grade)
+    if grade_val is not None:
+        query = query.filter(models.User.grade == grade_val)
 
     students = query.all()
     if not students:
         return schemas.StreakLeaderboardResponse(
-            scope=f"GRADE_{grade}" if grade is not None else "ALL",
-            grade=grade,
+            scope=f"GRADE_{grade_val}" if grade_val is not None else "ALL",
+            grade=grade_val,
             total_participants=0,
             leaderboard=[],
             current_user_entry=None,
@@ -662,8 +636,8 @@ def get_streak_leaderboard(
     # Lọc tìm kiếm nếu có query param search (US 9.4 - T9.15)
     # Lọc không phân biệt hoa thường (ilike) theo cả display_name và username của bảng dữ liệu users
     # Bảo toàn thứ hạng gốc (rank) của học sinh trên bảng tổng sắp toàn server
-    if search and search.strip():
-        search_kw = search.strip().lower()
+    if search_val and search_val.strip():
+        search_kw = search_val.strip().lower()
         filtered = [
             it for it, raw in zip(all_ranked_items, ranked_list)
             if (
@@ -671,15 +645,15 @@ def get_streak_leaderboard(
                 or search_kw in raw.get("username", "").lower()
             )
         ]
-        leaderboard_items = filtered[:limit]
+        leaderboard_items = filtered[:limit_val]
     else:
-        leaderboard_items = all_ranked_items[:limit]
+        leaderboard_items = all_ranked_items[:limit_val]
 
-    scope_name = f"GRADE_{grade}" if grade is not None else "ALL"
+    scope_name = f"GRADE_{grade_val}" if grade_val is not None else "ALL"
 
     return schemas.StreakLeaderboardResponse(
         scope=scope_name,
-        grade=grade,
+        grade=grade_val,
         total_participants=total_participants,
         leaderboard=leaderboard_items,
         current_user_entry=current_user_entry,
@@ -694,6 +668,7 @@ def get_activity_heatmap(
     days: Optional[int] = Query(None, ge=7, le=365, description="Số ngày cần quét (ưu tiên hơn weeks nếu truyền)"),
     current_user: dict = Depends(dependencies.get_current_user),
     db: Session = Depends(get_db),
+    _rate_limit: None = Depends(enforce_parent_metrics_rate_limit),
 ):
     """
     US 7.1 - Task T7.4:
@@ -813,6 +788,7 @@ def get_summary_metrics(
     time_range: str = Query("7d", description="Khoảng thời gian: '7d', '30d' hoặc 'all'"),
     current_user: dict = Depends(dependencies.get_current_user),
     db: Session = Depends(get_db),
+    _rate_limit: None = Depends(enforce_parent_metrics_rate_limit),
 ):
     """
     US 7.1 - Task T7.5:
@@ -841,28 +817,41 @@ def get_summary_metrics(
         prev_start = None
         prev_end = None
 
-    # 2. Tổng số bài toán hoàn thành từ bảng independence_scores (US 9.2: Ghi nhận cả bài giải lại)
-    completed_problems = (
-        db.query(func.count(models.IndependenceScore.id))
-        .filter(
-            models.IndependenceScore.student_id == student_id,
-            cast(models.IndependenceScore.created_at, Date) >= start_date,
-            cast(models.IndependenceScore.created_at, Date) <= today,
+    # Batch query toàn bộ 3 bảng nguồn cho student_id (giảm từ ~10 queries xuống 3 queries)
+    score_rows = (
+        db.query(
+            models.IndependenceScore.score,
+            cast(models.IndependenceScore.created_at, Date).label("d"),
         )
-        .scalar()
-    ) or 0
+        .filter(models.IndependenceScore.student_id == student_id)
+        .all()
+    )
+    interval_rows = (
+        db.query(
+            models.SessionActiveInterval.session_id,
+            models.SessionActiveInterval.active_seconds,
+            cast(models.SessionActiveInterval.start_time, Date).label("d"),
+        )
+        .filter(models.SessionActiveInterval.user_id == student_id)
+        .all()
+    )
+    session_rows = (
+        db.query(
+            models.Session.id,
+            cast(models.Session.created_at, Date).label("d"),
+            models.Session.created_at,
+            models.Session.updated_at,
+        )
+        .filter(models.Session.user_id == student_id)
+        .all()
+    )
+
+    # 2. Tổng số bài toán hoàn thành từ bảng independence_scores (US 9.2: Ghi nhận cả bài giải lại)
+    completed_problems = sum(1 for r in score_rows if r.d and start_date <= r.d <= today)
 
     # 3. Tính tỷ lệ thay đổi (completed_change) so với chu kỳ tương đương trước đó
     if prev_start and prev_end:
-        prev_completed = (
-            db.query(func.count(models.IndependenceScore.id))
-            .filter(
-                models.IndependenceScore.student_id == student_id,
-                cast(models.IndependenceScore.created_at, Date) >= prev_start,
-                cast(models.IndependenceScore.created_at, Date) <= prev_end,
-            )
-            .scalar()
-        ) or 0
+        prev_completed = sum(1 for r in score_rows if r.d and prev_start <= r.d <= prev_end)
 
         if prev_completed == 0:
             completed_change = f"+{completed_problems} bài" if completed_problems > 0 else "+0%"
@@ -874,26 +863,16 @@ def get_summary_metrics(
         completed_change = "+0%"
 
     # 4. Điểm Independence trung bình và phân loại mức độ theo barem 80 - 60 - 40
-    score_query = (
-        db.query(func.avg(models.IndependenceScore.score))
-        .filter(
-            models.IndependenceScore.student_id == student_id,
-            cast(models.IndependenceScore.created_at, Date) >= start_date,
-            cast(models.IndependenceScore.created_at, Date) <= today,
-        )
-        .scalar()
-    )
-
-    if score_query is not None:
-        avg_score = round(float(score_query))
+    period_scores = [
+        r.score for r in score_rows
+        if r.d and start_date <= r.d <= today and r.score is not None
+    ]
+    if period_scores:
+        avg_score = round(sum(period_scores) / len(period_scores))
     else:
         # Fallback điểm trung bình all-time nếu kỳ này chưa giải bài nào
-        all_time_score = (
-            db.query(func.avg(models.IndependenceScore.score))
-            .filter(models.IndependenceScore.student_id == student_id)
-            .scalar()
-        )
-        avg_score = round(float(all_time_score)) if all_time_score is not None else 0
+        all_scores_vals = [r.score for r in score_rows if r.score is not None]
+        avg_score = round(sum(all_scores_vals) / len(all_scores_vals)) if all_scores_vals else 0
 
     if avg_score >= 80:
         independence_level = "Tự lập xuất sắc (ít dùng gợi ý)"
@@ -906,59 +885,42 @@ def get_summary_metrics(
     else:
         independence_level = "Chưa có dữ liệu"
 
-    # 5. Tính chuỗi ngày học Streak thật từ DB
-    current_streak, max_streak = calculate_student_streak(student_id, db)
+    # 5. Tính chuỗi ngày học Streak thật từ DB (tái sử dụng dữ liệu đã query)
+    all_dates: set[date] = set()
+    recorded_session_ids: set[str] = set()
+    total_active_seconds = 0
+    active_days_in_period: set[date] = set()
 
-    # 6. Tính thời gian học thực tế (active_seconds loại trừ idle)
-    total_active_seconds = (
-        db.query(func.coalesce(func.sum(models.SessionActiveInterval.active_seconds), 0))
-        .filter(
-            models.SessionActiveInterval.user_id == student_id,
-            cast(models.SessionActiveInterval.start_time, Date) >= start_date,
-            cast(models.SessionActiveInterval.start_time, Date) <= today,
-        )
-        .scalar()
-    ) or 0
+    for r in score_rows:
+        if r.d:
+            all_dates.add(r.d)
+    for r in interval_rows:
+        if r.d:
+            all_dates.add(r.d)
+            if start_date <= r.d <= today:
+                total_active_seconds += r.active_seconds or 0
+                active_days_in_period.add(r.d)
+        if r.session_id:
+            recorded_session_ids.add(r.session_id)
+    for r in session_rows:
+        if r.d:
+            all_dates.add(r.d)
 
-    recorded_session_subquery = (
-        db.query(models.SessionActiveInterval.session_id)
-        .filter(models.SessionActiveInterval.user_id == student_id)
-        .distinct()
-    )
-    legacy_seconds = (
-        db.query(
-            func.coalesce(
-                func.sum(
-                    func.extract("epoch", models.Session.updated_at)
-                    - func.extract("epoch", models.Session.created_at)
-                ),
-                0,
-            )
-        )
-        .filter(
-            models.Session.user_id == student_id,
-            cast(models.Session.created_at, Date) >= start_date,
-            cast(models.Session.created_at, Date) <= today,
-            ~models.Session.id.in_(recorded_session_subquery),
-        )
-        .scalar()
-    ) or 0
+    current_streak, max_streak = _compute_streak_from_dates(all_dates)
+
+    # 6. Thời gian học từ sessions cũ chưa có interval (fallback legacy)
+    legacy_seconds = 0.0
+    for r in session_rows:
+        if r.d and start_date <= r.d <= today and r.id not in recorded_session_ids:
+            if r.updated_at and r.created_at:
+                legacy_seconds += _to_epoch(r.updated_at) - _to_epoch(r.created_at)
 
     total_seconds = float(total_active_seconds) + float(legacy_seconds)
     total_active_minutes = max(0, round(total_seconds / 60))
     total_study_hours = round(total_active_minutes / 60, 1)
 
     # Đếm số ngày có học thực tế trong chu kỳ
-    active_days_count = (
-        db.query(cast(models.SessionActiveInterval.start_time, Date))
-        .filter(
-            models.SessionActiveInterval.user_id == student_id,
-            cast(models.SessionActiveInterval.start_time, Date) >= start_date,
-            cast(models.SessionActiveInterval.start_time, Date) <= today,
-        )
-        .distinct()
-        .count()
-    )
+    active_days_count = len(active_days_in_period)
     avg_minutes_per_day = round(total_active_minutes / active_days_count) if active_days_count > 0 else 0
 
     return schemas.SummaryCardsResponse(
@@ -1002,6 +964,7 @@ def get_child_problems(
     filter_type: Optional[str] = Query(default="ALL", description="Bộ lọc: ALL, WITH_IMAGE, EXCELLENT, NEEDS_SUPPORT"),
     current_user: dict = Depends(dependencies.get_current_user),
     db: Session = Depends(get_db),
+    _rate_limit: None = Depends(enforce_parent_metrics_rate_limit),
 ):
     """
     Phụ huynh (MONITOR) lấy danh sách bài toán học sinh đã hoàn thành.
@@ -1012,7 +975,7 @@ def get_child_problems(
     - Tóm tắt đoạn chat: 3 tin nhắn USER đầu tiên của session
     - Hỗ trợ filter_type: ALL, WITH_IMAGE, EXCELLENT, NEEDS_SUPPORT
     """
-    if current_user.get("role") != "MONITOR":
+    if current_user.get("role") not in ("MONITOR", "PARENT"):
         raise HTTPException(status_code=403, detail="Chỉ phụ huynh mới có thể xem dữ liệu này.")
 
     # Xác minh liên kết phụ huynh – học sinh
@@ -1070,17 +1033,41 @@ def get_child_problems(
     student_user = db.query(models.User).filter(models.User.id == student_id).first()
     student_grade = (student_user.grade if student_user and student_user.grade else 5)
 
+    # Batch-load scores, messages, and bookmarks for all sessions in page to eliminate N+1 queries
+    batch_sids = list({session.id for _, session in score_rows})
+    scores_by_session: dict[str, list[models.IndependenceScore]] = collections.defaultdict(list)
+    msgs_by_session: dict[str, list[models.Message]] = collections.defaultdict(list)
+    bms_by_session: dict[str, list[models.ProblemBookmark]] = collections.defaultdict(list)
+    if batch_sids:
+        for sc in (
+            db.query(models.IndependenceScore)
+            .filter(models.IndependenceScore.session_id.in_(batch_sids))
+            .order_by(models.IndependenceScore.created_at.asc(), models.IndependenceScore.id.asc())
+            .all()
+        ):
+            scores_by_session[sc.session_id].append(sc)
+        for msg in (
+            db.query(models.Message)
+            .filter(models.Message.session_id.in_(batch_sids))
+            .order_by(models.Message.created_at.asc())
+            .all()
+        ):
+            msgs_by_session[msg.session_id].append(msg)
+        for bm in (
+            db.query(models.ProblemBookmark)
+            .filter(
+                models.ProblemBookmark.student_id == student_id,
+                models.ProblemBookmark.session_id.in_(batch_sids),
+            )
+            .all()
+        ):
+            bms_by_session[bm.session_id].append(bm)
+
     items: list[schemas.ChildProblemItem] = []
 
     for score, session in score_rows:
-        # 1. Xác định ranh giới bài toán trong session:
-        # Tìm tất cả điểm số trong cùng session theo thứ tự thời gian tăng dần
-        all_session_scores = (
-            db.query(models.IndependenceScore)
-            .filter(models.IndependenceScore.session_id == session.id)
-            .order_by(models.IndependenceScore.created_at.asc(), models.IndependenceScore.id.asc())
-            .all()
-        )
+        # 1. Xác định ranh giới bài toán trong session từ dữ liệu đã batch-load
+        all_session_scores = scores_by_session[session.id]
 
         # Tìm vị trí của score hiện tại trong session
         prev_time = None
@@ -1092,28 +1079,21 @@ def get_child_problems(
 
         # Điểm kết thúc: thời điểm bấm Đã hiểu (+ 5 giây phòng sai số thời gian lưu)
         end_time = score.created_at + timedelta(seconds=5)
+        end_ep = _to_epoch(end_time)
+        prev_ep = _to_epoch(prev_time) if prev_time else None
 
         # Lấy các tin nhắn thuộc phạm vi bài toán này
-        msg_query = (
-            db.query(models.Message)
-            .filter(
-                models.Message.session_id == session.id,
-                models.Message.created_at <= end_time,
-            )
-        )
-        if prev_time:
-            msg_query = msg_query.filter(models.Message.created_at > prev_time)
+        session_msgs = msgs_by_session[session.id]
+        raw_messages = [
+            m
+            for m in session_msgs
+            if _to_epoch(m.created_at) <= end_ep
+            and (prev_ep is None or _to_epoch(m.created_at) > prev_ep)
+        ]
 
-        raw_messages = msg_query.order_by(models.Message.created_at.asc()).all()
-
-        # Fallback nếu msg_query trống (ví dụ do lệch timezone/lịch sử cũ)
+        # Fallback nếu lọc theo mốc thời gian trống (ví dụ do lệch timezone/lịch sử cũ)
         if not raw_messages:
-            raw_messages = (
-                db.query(models.Message)
-                .filter(models.Message.session_id == session.id)
-                .order_by(models.Message.created_at.asc())
-                .all()
-            )
+            raw_messages = session_msgs
 
         # Lọc tin nhắn hợp lệ (bỏ tin hệ thống ẩn và tin rác)
         valid_messages: list[models.Message] = []
@@ -1139,33 +1119,15 @@ def get_child_problems(
         # Nếu bài toán này không có ảnh riêng (ví dụ làm tiếp bài 2, 3 từ cùng 1 ảnh đề chụp trước đó):
         # Ưu tiên lấy ảnh gần nhất gửi trước hoặc tại thời điểm hoàn thành bài toán trong cùng session
         if not attachment_url:
-            prev_attachment = (
-                db.query(models.Message.attachment_url)
-                .filter(
-                    models.Message.session_id == session.id,
-                    models.Message.created_at <= end_time,
-                    models.Message.attachment_url.isnot(None),
-                    models.Message.attachment_url != "",
-                )
-                .order_by(models.Message.created_at.desc())
-                .first()
-            )
-            if prev_attachment and prev_attachment[0]:
-                attachment_url = prev_attachment[0]
-            else:
-                # Dự phòng: bất kỳ ảnh nào đã gửi trong session
-                any_attachment = (
-                    db.query(models.Message.attachment_url)
-                    .filter(
-                        models.Message.session_id == session.id,
-                        models.Message.attachment_url.isnot(None),
-                        models.Message.attachment_url != "",
-                    )
-                    .order_by(models.Message.created_at.asc())
-                    .first()
-                )
-                if any_attachment and any_attachment[0]:
-                    attachment_url = any_attachment[0]
+            for m in reversed(session_msgs):
+                if _to_epoch(m.created_at) <= end_ep and m.attachment_url:
+                    attachment_url = m.attachment_url
+                    break
+            if not attachment_url:
+                for m in session_msgs:
+                    if m.attachment_url:
+                        attachment_url = m.attachment_url
+                        break
 
         # Tóm tắt đoạn chat: lấy các tin nhắn USER của bài toán này
         user_messages = [m for m in valid_messages if m.sender_type == "USER"]
@@ -1213,15 +1175,8 @@ def get_child_problems(
         if score.custom_title and score.custom_title.strip():
             resolved_custom_title = score.custom_title.strip()
         else:
-            # Tra cứu từ bảng problem_bookmarks xem học sinh có bookmark bài này và đặt tên riêng không
-            matching_bms = (
-                db.query(models.ProblemBookmark)
-                .filter(
-                    models.ProblemBookmark.student_id == student_id,
-                    models.ProblemBookmark.session_id == session.id,
-                )
-                .all()
-            )
+            # Tra cứu từ bảng problem_bookmarks (đã batch-load) xem học sinh có bookmark bài này và đặt tên riêng không
+            matching_bms = bms_by_session[session.id]
             for bm in matching_bms:
                 if bm.title and bm.title.strip():
                     bm_title = bm.title.strip()

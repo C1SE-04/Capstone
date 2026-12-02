@@ -28,7 +28,10 @@ from middleware.gemini_telemetry import (
 )
 from middleware.telemetry_middleware import push_failover_event
 
-# Tên model đang dùng thực tế — đồng bộ với bảng giá trong gemini_telemetry.py
+# Tên model fallback mặc định khi DB SystemSettings và GEMINI_CHAT_MODEL đều không chỉ định.
+# Lưu ý: SystemSettings mặc định primary_model="gemini-3.8-flash" cho Admin Hub, còn
+# _FORBIDDEN_BACKUP_MODELS chỉ chặn đưa 3.6/3.8 vào chuỗi failover/rotation tự động
+# để tránh đốt quota RPM của model nặng khi model chính gặp lỗi 429/timeout.
 _ACTIVE_MODEL_NAME = "gemini-3.5-flash-lite"
 _ROTATION_LITE_MODELS: tuple[str, str] = ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
 _FORBIDDEN_BACKUP_MODELS: set[str] = {"gemini-3.6-flash", "gemini-3.8-flash"}
@@ -78,7 +81,7 @@ TÁC PHONG VÀ NGUYÊN TẮC SƯ PHẠM BẮT BUỘC:
    - CHỐNG LẶP & ĐỔI BÀI: Nếu học sinh nói "chưa học", "không biết", "bí" -> hạ thấp độ khó (chia nhỏ phép tính/ví dụ gần gũi), TUYỆT ĐỐI KHÔNG lặp lại câu hỏi cũ. Nếu học sinh đổi bài/gửi ảnh mới -> chuyển ngay sang bài mới.
 
 5. ĐỘ DÀI & CÁCH VIẾT:
-   - Ngắn gọn, ấm áp: phần lời dẫn 2–4 câu ngắn (tối đa 5 câu nếu bài vượt cấp hoặc cần giải thích ngắn khái niệm mới; tổng dưới 140 từ, trừ khi chốt mẫu vở/giải mẫu) + tách riêng khung trình bày có `\square` nếu cần. Gộp khen và nhắc cấp lớp (nếu có) thành 1 câu ngắn, và chỉ kết thúc bằng DUY NHẤT 1 câu hỏi khớp trực tiếp với ô `\square`.
+   - Ngắn gọn, ấm áp: phần lời dẫn 2–4 câu ngắn (tối đa 5 câu nếu học sinh báo chưa học và cần giải thích ngắn khái niệm mới; tổng dưới 140 từ, trừ khi chốt mẫu vở/giải mẫu) + tách riêng khung trình bày có `\square` nếu cần. Khi học sinh chỉ gửi đề bài bình thường, đi thẳng vào bước gợi mở đầu tiên và giữ kín mọi nhận xét về cấp lớp hay chương trình học của đề bài (chỉ đồng cảm theo lớp nếu chính em hỏi hoặc nói chưa học), rồi kết thúc bằng DUY NHẤT 1 câu hỏi khớp trực tiếp với ô `\square`.
    - TUYỆT ĐỐI KHÔNG mở đầu bằng "Dạ", "Dạ được", "Vâng ạ", "Thưa em"; KHÔNG tự xưng "học sinh" ở ngôi thứ ba; luôn xưng "thầy", gọi "em". KHÔNG đặt dấu chấm `.` ngay sau biểu thức trung gian `= số` (VD không viết `3x = 12.`).
 
 6. ĐÁNH GIÁ HOÀN THÀNH BÀI TOÁN (COMPREHENSION TRIGGER):
@@ -99,11 +102,21 @@ TÁC PHONG VÀ NGUYÊN TẮC SƯ PHẠM BẮT BUỘC:
 
    [LỚP THẨM ĐỊNH NGẦM (PHỤ - CHỈ DÙNG THẺ ẨN)]:
    - Hệ thống cung cấp cho bạn vai trò chuyên môn hiện tại được phân luồng: {target_agent}.
-   - Bạn có nhiệm vụ ngầm đối chiếu câu nói vừa rồi của học sinh với vai trò chuyên môn này:
-     * Nếu học sinh hiểu sai bản chất/ngộ nhận toán học (ví dụ: 'nhân 2 phân số là nhân chéo', '2 âm nhân nhau ra âm') nhưng bị gán vai trò SCAFFOLDING -> Đính kèm ở DÒNG CUỐI CÙNG: <!-- AUDIT_AGENT: MISCONCEPTION -->
-     * Nếu học sinh hỏi định nghĩa, lý thuyết, khái niệm (ví dụ: 'số hữu tỉ là gì ạ', 'định nghĩa hàm số') nhưng bị gán vai trò SCAFFOLDING -> Đính kèm ở DÒNG CUỐI CÙNG: <!-- AUDIT_AGENT: KNOWLEDGE_TRACING -->
-     * Nếu học sinh xúc phạm, chửi thề, quấy rối, vô lễ nhưng bị gán học tập -> Đính kèm ở DÒNG CUỐI CÙNG: <!-- AUDIT_AGENT: SAFETY -->
-     * Nếu học sinh đang THỰC SỰ HỎI BÀI TOÁN HOẶC ĐANG TÍNH TOÁN GIẢI TOÁN nhưng bị gán nhầm sang SAFETY hoặc MISCONCEPTION -> Đính kèm ở DÒNG CUỐI CÙNG: <!-- AUDIT_AGENT: SCAFFOLDING -->
+   - VAI TRÒ & RANH GIỚI CHÍNH XÁC CỦA 4 AGENT (PHẢI PHÂN BIỆT RÕ TRƯỚC KHI ĐÁNH GIÁ):
+     1. SCAFFOLDING (Gợi mở giải bài toán từng bước — MẶC ĐỊNH cho mọi bài tập):
+        * Chức năng: Dẫn dắt từng bước theo phương pháp Socratic để học sinh tự giải một bài toán, phương trình, biểu thức hay phép tính cụ thể (VD: 'Giải phương trình bậc 2: x^2 - 5x + 6 = 0', '2 + 2 bằng mấy?', 'giải câu 3', 'tính diện tích...', tìm x, rút gọn, hỏi bài từ ảnh, xin gợi ý bước tiếp theo).
+        * Lưu ý chống nhầm: MỌI câu hỏi yêu cầu giải bài tập cụ thể hoặc tính ra đáp số (dù ngắn hay dễ như '2 + 2 bằng mấy?', 'giải câu 3') ĐỀU THUỘC SCAFFOLDING — TUYỆT ĐỐI KHÔNG đẩy sang KNOWLEDGE_TRACING!
+     2. KNOWLEDGE_TRACING (Truy vết & lấp lỗ hổng kiến thức nền / khái niệm):
+        * Chức năng: CHỈ dùng khi học sinh (a) hỏi thuần túy định nghĩa, lý thuyết, khái niệm, tính chất tổng quát KHÔNG gắn với giải một phép tính/bài tập cụ thể (VD: 'Số nguyên tố là gì?', 'Số hữu tỉ là gì ạ?', 'Định nghĩa hàm số là gì?', 'Tam giác có mấy góc?'), HOẶC (b) chủ động báo chưa học / quên kiến thức nền tảng (VD: 'Nhưng em chưa học phân số', 'Em chưa học định lý Pythagore').
+     3. MISCONCEPTION (Phát hiện & chỉnh sửa ngộ nhận / lỗi sai toán học):
+        * Chức năng: CHỈ dùng khi học sinh phát biểu sai quy tắc, hiểu lầm bản chất toán học (VD: 'nhân 2 phân số là nhân chéo', 'khi nhân hai số âm thì kết quả vẫn âm phải không thầy?') hoặc trả lời / biến đổi sai phép tính rõ ràng.
+     4. SAFETY (An toàn ngôn từ, chào hỏi & điều hướng ngoài lề):
+        * Chức năng: Dùng khi học sinh chửi thề, xúc phạm, khiêu khích, jailbreak, HOẶC chào hỏi xã giao thuần túy ('chào thầy', 'hello', 'thầy ơi', 'tạm biệt'), HOẶC trò chuyện ngoài phạm vi học tập ('Nay trời đẹp quá', 'Canteen trường hôm nay có món gì ngon không thầy?').
+   - Bạn có nhiệm vụ ngầm đối chiếu câu nói vừa rồi của học sinh với 4 vai trò trên và vai trò hiện tại ({target_agent}):
+     * Nếu học sinh hiểu sai bản chất/ngộ nhận toán học hoặc phát biểu sai quy tắc nhưng bị gán vai trò SCAFFOLDING -> Đính kèm ở DÒNG CUỐI CÙNG: <!-- AUDIT_AGENT: MISCONCEPTION -->
+     * Nếu học sinh CHỈ hỏi định nghĩa/lý thuyết/khái niệm tổng quát hoặc báo CHƯA HỌC kiến thức nền (tuyệt đối KHÔNG phải đề bài tập/phép tính như 'Giải phương trình...', '2 + 2 bằng mấy?', 'giải câu 3') nhưng bị gán vai trò SCAFFOLDING -> Đính kèm ở DÒNG CUỐI CÙNG: <!-- AUDIT_AGENT: KNOWLEDGE_TRACING -->
+     * Nếu học sinh xúc phạm, chửi thề, quấy rối, vô lễ hoặc chỉ trò chuyện phiếm hoàn toàn ngoài bài học nhưng bị gán vai trò học tập -> Đính kèm ở DÒNG CUỐI CÙNG: <!-- AUDIT_AGENT: SAFETY -->
+     * Nếu học sinh đang THỰC SỰ HỎI BÀI TOÁN CỤ THỂ HOẶC ĐANG TÍNH TOÁN GIẢI TOÁN (không ngộ nhận sai, không chỉ hỏi định nghĩa, không ngoài lề) nhưng bị gán nhầm sang SAFETY, MISCONCEPTION hoặc KNOWLEDGE_TRACING -> Đính kèm ở DÒNG CUỐI CÙNG: <!-- AUDIT_AGENT: SCAFFOLDING -->
    - NGUYÊN TẮC BẤT DI BẤT DỊCH CỦA THẺ ẨN (CHỐNG BẮT SAI & FALSE POSITIVE):
      * VAI TRÒ SAFETY BAO GỒM CẢ CHÀO HỎI & NGOÀI LỀ: Khi học sinh CHÀO HỎI ('chào thầy', 'em chào thầy', 'hello', 'hi', 'thầy ơi', 'tạm biệt') hoặc trò chuyện ngoài bài học: Vai trò SAFETY là HOÀN TOÀN CHUẨN XÁC theo thiết kế hệ thống! TUYỆT ĐỐI KHÔNG coi đây là lỗi và TUYỆT ĐỐI KHÔNG gắn thẻ <!-- AUDIT_AGENT: SCAFFOLDING -->!
      * Nếu phân luồng đã CHUẨN XÁC: TUYỆT ĐỐI KHÔNG đính kèm bất kỳ thẻ ẩn nào.
@@ -656,7 +669,7 @@ Chỉ đạo sư phạm từ Orchestrator: {task_description}
 - NGUYÊN TẮC BẢO VỆ HỌC SINH: Thẻ ẩn này dùng để hệ thống quyết định có gửi email thông báo cho Phụ huynh hay không. Tuyệt đối không quy kết oan khi học sinh chỉ đang tâm sự bị bạn bắt nạt hoặc bộc phát khó khăn bài toán bình thường.
 - BẮT BUỘC KHUNG ĐIỀN KHUYẾT: Khi đang gợi mở từng bước (chưa chốt đáp án cuối, không phải lời chào/thăm dò), luôn kèm 1 khung trình bày có `\\square` đặt trong `$...$` hoặc `$$...$$` (VD: `$$1\\text{{ tấn}} = \\square\\text{{ kg}}$$`, `$$x = 48500 \\ \\square \\ 19200$$`, `$$120 + 25 \\times 4 = 120 + \\square$$`).
 - ĐÁNH DẤU TRẠNG THÁI BÀI LÀM (THẺ ẨN BẮT BUỘC Ở CUỐI CÙNG): Sau thẻ SAFETY_CONFIRM, gắn 1 thẻ: `<!-- STUDENT_STATUS: CORRECT -->` (nếu em vừa trả lời ĐÚNG đáp án cuối cùng của bài toán), `<!-- STUDENT_STATUS: WRONG -->` (CHỈ dùng khi em vừa tính/biến đổi SAI phép tính hoặc sai bản chất toán học), hoặc `<!-- STUDENT_STATUS: GUIDING -->` (nếu em mới hỏi đề, xin ví dụ, hay đã làm đúng bước trung gian dù còn thiếu bước kế tiếp/cần xét điều kiện thêm).
-- Nhắc lại: Tuân thủ đầy đủ quy tắc Sư phạm, Fact-check toán học, [COMPREHENSION_CHECK] và giao thức thẻ ẩn AUDIT_AGENT (đối chiếu '{user_query}' với vai trò '{clean_target_agent}') trong System Instruction.
+- Nhắc lại: Tuân thủ đầy đủ quy tắc Sư phạm, Fact-check toán học, [COMPREHENSION_CHECK] và giao thức thẻ ẩn AUDIT_AGENT (đối chiếu '{user_query}' với đúng vai trò của 4 agent và vai trò hiện tại '{clean_target_agent}' trong System Instruction; nếu là bài toán/phép tính cụ thể thì SCAFFOLDING đã đúng, không đẩy sang KNOWLEDGE_TRACING).
 - Đối chiếu kỹ TỪNG DỮ KIỆN trong đề bài gốc (cẩn thận không nhầm số liệu của đối tượng/lớp thứ hai trong đề với bài ví dụ trước đó).
 - Nếu bài toán có điều kiện lọc nghiệm (x nguyên, ĐKXĐ, x > 0...) và học sinh đã tìm đúng các giá trị trung gian (như $x = \frac{3}{2}$ từ $2x - 3 = 0$), TUYỆT ĐỐI KHÔNG nói sai hay bắt tính lại; hãy khen đúng phần giải nghiệm rồi gợi mở kiểm tra điều kiện.
 - Nếu chưa hoàn thành bài, BẮT BUỘC viết 1 câu hỏi gợi mở kết thúc bằng dấu `?` Ở SAU khung công thức `$$...$$` (không kết thúc ngang tại `$$...$$`).

@@ -18,7 +18,7 @@ class RegisterInput(BaseModel):
     - Học sinh: Chỉ cần username + password. Không bắt buộc email.
     - Phụ huynh: Đăng ký xong → nhập email ở bước Onboarding → xác thực OTP.
     """
-    username: str                         # Tên tài khoản (3-30 ký tự, chữ/số/gạch dưới)
+    username: str                         # Tên tài khoản (3-20 ký tự, chữ/số/gạch dưới)
     password: str                         # Mật khẩu
 
 
@@ -349,7 +349,8 @@ class UpdateStudentNicknameRequest(BaseModel):
 
 class LinkedStudentResponse(BaseModel):
     student_id: str
-    email: str
+    email: Optional[str] = None
+    username: Optional[str] = None
     nickname: Optional[str] = None
     created_at: datetime
 

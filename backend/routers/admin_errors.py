@@ -15,7 +15,7 @@ from datetime import datetime, timezone, timedelta
 from typing import Optional, List, Union
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status, Request
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 from sqlalchemy import or_, desc
 
 from database import get_db
@@ -39,7 +39,10 @@ def _clean_debounce_cache():
         _REPORT_DEBOUNCE_CACHE.pop(k, None)
 
 
-def _map_system_error_response(record: models.SystemError) -> schemas.SystemErrorItemResponse:
+def _map_system_error_response(
+    record: models.SystemError,
+    compact: bool = False,
+) -> schemas.SystemErrorItemResponse:
     """Chuyển đổi ORM Model thành Pydantic Schema kèm thông tin tài khoản người dùng."""
     username = record.user.username if record.user else None
     email = record.user_email or (record.user.email if record.user else None)
@@ -50,9 +53,9 @@ def _map_system_error_response(record: models.SystemError) -> schemas.SystemErro
         error_type=record.error_type,
         severity=record.severity,
         message=record.message,
-        stack_trace=record.stack_trace,
+        stack_trace=None if compact else record.stack_trace,
         endpoint=record.endpoint,
-        request_payload=record.request_payload,
+        request_payload=None if compact else record.request_payload,
         user_id=record.user_id,
         user_email=email,
         username=username,
@@ -61,7 +64,7 @@ def _map_system_error_response(record: models.SystemError) -> schemas.SystemErro
         resolved_by=record.resolved_by,
         resolved_note=record.resolved_note,
         created_at=record.created_at,
-        ai_diagnosis=record.ai_diagnosis,
+        ai_diagnosis=None if compact else record.ai_diagnosis,
         ai_diagnosed_at=record.ai_diagnosed_at,
     )
 
@@ -192,6 +195,7 @@ def list_system_errors(
     error_type: Optional[str] = Query(None, description="Lọc loại lỗi: CRASH_500 | AI_TIMEOUT | USER_REPORT | SMTP_ERROR | ALL"),
     severity: Optional[str] = Query(None, description="Lọc mức độ nghiêm trọng: CRITICAL | WARNING | INFO | ALL"),
     status_filter: Optional[str] = Query(None, alias="status", description="Lọc trạng thái: OPEN | RESOLVED | ALL"),
+    compact: bool = Query(False, description="True để bỏ stack_trace/request_payload/ai_diagnosis giúp tải nhanh cho Notification Bell"),
     current_user: dict = Depends(dependencies.require_role(["ADMIN"])),
     db: Session = Depends(get_db),
 ):
@@ -236,10 +240,17 @@ def list_system_errors(
     total_pages = max(1, math.ceil(total / limit))
     offset = (page - 1) * limit
 
-    # Mới nhất xuất hiện ngay đầu bảng theo AC 9.5.2
-    records = query.order_by(models.SystemError.created_at.desc()).offset(offset).limit(limit).all()
+    # Eager-load user để tránh N+1 query khi map từng record, mới nhất lên đầu bảng
+    records = (
+        query.options(joinedload(models.SystemError.user))
+        .order_by(models.SystemError.created_at.desc())
+        .offset(offset)
+        .limit(limit)
+        .all()
+    )
 
-    items = [_map_system_error_response(r) for r in records]
+    is_compact = compact if isinstance(compact, bool) else False
+    items = [_map_system_error_response(r, compact=is_compact) for r in records]
 
     return schemas.SystemErrorsListResponse(
         success=True,

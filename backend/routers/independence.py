@@ -24,10 +24,10 @@ def calculate_independence_score(
     """
     Thuật toán barem tính điểm tự lực (Independence Score) - Thang điểm 30 đến 100 (US 9.2 - T9.6):
     - 0 gợi ý: 100đ
-    - 1 gợi ý: 90đ
-    - 2 gợi ý: 80đ
-    - Mỗi hint dùng thêm: -10đ
-    - Mỗi lần bấm 'Chưa hiểu': -15đ
+    - 1 gợi ý: 95đ
+    - 2 gợi ý: 90đ
+    - Mỗi hint dùng thêm: -5đ
+    - Mỗi lần bấm 'Chưa hiểu': -10đ
     - Điểm sàn tối thiểu: 30đ
     - Cơ chế phạt bài giải trùng (Anti-Spam Mastery):
       max_score = max(30, 100 - (repeat_count - 1) * 10)
@@ -36,7 +36,9 @@ def calculate_independence_score(
       Lần 3: tối đa 80đ
       Lần >= 8: tối đa 30đ (điểm sàn)
     """
-    deduction = (hints_used * 10) + (not_understood_count * 15)
+    safe_hints = max(0, hints_used)
+    safe_not_understood = max(0, not_understood_count)
+    deduction = (safe_hints * 5) + (safe_not_understood * 10)
     raw_score = 100 - deduction
 
     safe_repeat_count = max(1, repeat_count)
@@ -292,36 +294,18 @@ def get_independence_summary(
     if end_date:
         query = query.filter(cast(models.IndependenceScore.created_at, Date) <= end_date)
 
-    # 1. Tính điểm trung bình và tổng số bài hoàn thành (US 9.2: Vẫn ghi nhận số bài giải lại)
-    stats_query = (
-        db.query(
-            func.count(models.IndependenceScore.id).label("total_completed"),
-            func.avg(models.IndependenceScore.score).label("avg_score"),
-        )
-        .filter(
-            models.IndependenceScore.student_id == target_id,
-            # US 9.2 (AC 9.2.3): Ghi nhận cả bài giải lại vào tổng số bài hoàn thành
-        )
-    )
-    if start_date:
-        stats_query = stats_query.filter(cast(models.IndependenceScore.created_at, Date) >= start_date)
-    if end_date:
-        stats_query = stats_query.filter(cast(models.IndependenceScore.created_at, Date) <= end_date)
+    # 1. Truy vấn 1 lần toàn bộ lịch sử điểm theo thứ tự thời gian tăng dần (giảm từ 3 queries xuống 1 query)
+    all_records = query.order_by(models.IndependenceScore.created_at.asc()).all()
 
-    stats_row = stats_query.one()
+    total_completed = len(all_records)
+    if total_completed > 0:
+        avg_score = round(sum(r.score for r in all_records) / total_completed, 1)
+        latest_score = all_records[-1].score
+    else:
+        avg_score = 0.0
+        latest_score = None
 
-    total_completed = stats_row.total_completed or 0
-    avg_score = round(float(stats_row.avg_score), 1) if stats_row.avg_score is not None else 0.0
-
-    # 2. Lấy bài gần nhất
-    latest_record = (
-        query
-        .order_by(models.IndependenceScore.created_at.desc())
-        .first()
-    )
-    latest_score = latest_record.score if latest_record else None
-
-    # 3. Phân loại mức độ theo thang điểm tự lực
+    # 2. Phân loại mức độ theo thang điểm tự lực
     if avg_score >= 80:
         level = "Tự lập xuất sắc"
     elif avg_score >= 60:
@@ -333,13 +317,8 @@ def get_independence_summary(
     else:
         level = "Chưa có dữ liệu"
 
-    # 4. Lấy danh sách bản ghi cho Line Chart (tối đa 100 bản ghi)
-    history = (
-        query
-        .order_by(models.IndependenceScore.created_at.asc())
-        .limit(100)
-        .all()
-    )
+    # 3. Giữ tối đa 100 bản ghi mới nhất theo thứ tự tăng dần cho Line Chart
+    history = all_records[-100:]
 
     return schemas.IndependenceSummaryResponse(
         student_id=target_id,

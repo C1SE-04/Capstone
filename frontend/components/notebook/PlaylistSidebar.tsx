@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { PlaylistOption } from "@/types/bookmark";
+import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 
 interface PlaylistSidebarProps {
   playlists: PlaylistOption[];
@@ -41,6 +42,7 @@ export function PlaylistSidebar({
   const [newPlaylistName, setNewPlaylistName] = useState("");
   const [isCreating, setIsCreating] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [confirmDeletePlaylist, setConfirmDeletePlaylist] = useState<PlaylistOption | null>(null);
 
   const handleCreate = async () => {
     const clean = newPlaylistName.trim();
@@ -56,18 +58,22 @@ export function PlaylistSidebar({
     }
   };
 
-  const handleDelete = async (e: React.MouseEvent, pl: PlaylistOption) => {
+  const handleDelete = (e: React.MouseEvent, pl: PlaylistOption) => {
     e.stopPropagation();
     if (pl.is_default || deletingId) return;
+    setConfirmDeletePlaylist(pl);
+  };
 
-    const confirmed = window.confirm(
-      `Bạn có chắc chắn muốn xóa danh sách "${pl.name}"? Các bài toán bên trong vẫn được giữ an toàn trong Sổ tay.`
-    );
-    if (!confirmed) return;
-
-    setDeletingId(pl.id);
-    await onDeletePlaylist(pl.id);
-    setDeletingId(null);
+  const handleConfirmDeletePlaylist = async () => {
+    if (!confirmDeletePlaylist || deletingId) return;
+    const plId = confirmDeletePlaylist.id;
+    setDeletingId(plId);
+    try {
+      await onDeletePlaylist(plId);
+      setConfirmDeletePlaylist(null);
+    } finally {
+      setDeletingId(null);
+    }
   };
 
   return (
@@ -261,6 +267,18 @@ export function PlaylistSidebar({
           )}
         </div>
       </div>
+
+      <ConfirmDialog
+        isOpen={Boolean(confirmDeletePlaylist)}
+        onClose={() => setConfirmDeletePlaylist(null)}
+        onConfirm={handleConfirmDeletePlaylist}
+        title={confirmDeletePlaylist ? `Xóa danh sách "${confirmDeletePlaylist.name}"?` : "Xóa danh sách?"}
+        description="Các bài toán bên trong vẫn được giữ an toàn trong Sổ tay."
+        confirmLabel="Xác nhận xóa"
+        loadingLabel="Đang xóa..."
+        isLoading={Boolean(deletingId)}
+        variant="danger"
+      />
     </aside>
   );
 }

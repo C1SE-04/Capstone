@@ -97,6 +97,11 @@ export default function ActiveLearningTable({
   const [isSavingEdit, setIsSavingEdit] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
 
+  // State Modal xác nhận xóa / bỏ qua (thay thế window.confirm mặc định của trình duyệt)
+  const [deletingItem, setDeletingItem] = useState<AuditFeedbackItem | null>(null);
+  const [isDeletingItem, setIsDeletingItem] = useState(false);
+  const [isBatchRejectModalOpen, setIsBatchRejectModalOpen] = useState(false);
+
   // Lọc tức thời trên client để giao diện phản hồi 0ms khi admin gõ hoặc chọn filter
   const displayedItems = useMemo(() => {
     return items.filter((item) => {
@@ -118,16 +123,18 @@ export default function ActiveLearningTable({
     setSelectedIds((prev) => prev.filter((id) => existingIds.has(id)));
   }, [items]);
 
-  // Phím Escape để đóng nhanh modal hiệu chỉnh
+  // Phím Escape để đóng nhanh modal hiệu chỉnh hoặc modal xác nhận xóa/bỏ qua
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && editingItem) {
-        setEditingItem(null);
+      if (e.key === "Escape") {
+        if (editingItem) setEditingItem(null);
+        if (deletingItem && !isDeletingItem) setDeletingItem(null);
+        if (isBatchRejectModalOpen && !isRejecting) setIsBatchRejectModalOpen(false);
       }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [editingItem]);
+  }, [editingItem, deletingItem, isDeletingItem, isBatchRejectModalOpen, isRejecting]);
 
   // Toggle Chọn tất cả dựa trên danh sách đang hiển thị (displayedItems)
   const isAllSelected =
@@ -192,16 +199,36 @@ export default function ActiveLearningTable({
     setSelectedIds([]);
   };
 
-  // Xử lý Bỏ qua mẫu lỗi hàng loạt
-  const handleBatchReject = async () => {
+  // Mở modal xác nhận bỏ qua mẫu lỗi hàng loạt
+  const handleBatchReject = () => {
     if (selectedIds.length === 0 || isRejecting || isRetraining) return;
-    if (!confirm(`Bạn có chắc muốn bỏ qua ${selectedIds.length} mẫu câu đã chọn?`)) return;
+    setIsBatchRejectModalOpen(true);
+  };
+
+  // Xác nhận bỏ qua mẫu lỗi hàng loạt từ Modal
+  const handleConfirmBatchReject = async () => {
+    if (selectedIds.length === 0 || isRejecting || isRetraining) return;
     setIsRejecting(true);
     try {
       await onReject(selectedIds);
       setSelectedIds([]);
+      setIsBatchRejectModalOpen(false);
     } finally {
       setIsRejecting(false);
+    }
+  };
+
+  // Xác nhận xóa bản ghi đơn lẻ từ Modal
+  const handleConfirmDeleteItem = async () => {
+    if (!deletingItem || isDeletingItem) return;
+    setIsDeletingItem(true);
+    try {
+      const ok = await onDeleteItem(deletingItem.id);
+      if (ok) {
+        setDeletingItem(null);
+      }
+    } finally {
+      setIsDeletingItem(false);
     }
   };
 
@@ -478,11 +505,8 @@ export default function ActiveLearningTable({
                             <Edit3 size={15} />
                           </button>
                           <button
-                            onClick={async () => {
-                              if (confirm(`Bạn có chắc muốn xóa bản ghi #${item.id}?`)) {
-                                await onDeleteItem(item.id);
-                              }
-                            }}
+                            type="button"
+                            onClick={() => setDeletingItem(item)}
                             disabled={isRetraining || isRejecting}
                             className="p-1.5 text-stone-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors cursor-pointer disabled:opacity-40"
                             title="Xóa bản ghi"
@@ -584,6 +608,152 @@ export default function ActiveLearningTable({
               >
                 <Save size={15} />
                 <span>{isSavingEdit ? "Đang lưu..." : "Lưu thay đổi"}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── 4. Modal Xác Nhận Xóa Bản Ghi Đơn Lẻ ── */}
+      {deletingItem && (
+        <div
+          className="fixed inset-0 z-50 bg-black/40 backdrop-blur-2xs flex items-center justify-center p-4 animate-in fade-in duration-200"
+          onClick={() => !isDeletingItem && setDeletingItem(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="delete-feedback-modal-title"
+            className="bg-white rounded-2xl max-w-md w-full border border-[#F1CCA6] shadow-xl p-6 space-y-5 animate-in zoom-in-95 duration-200"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-red-50 border border-red-200 text-red-600 flex items-center justify-center shrink-0">
+                  <Trash2 size={18} />
+                </div>
+                <div>
+                  <h3
+                    id="delete-feedback-modal-title"
+                    className="text-base font-extrabold text-[#8C4905]"
+                  >
+                    Xác nhận xóa bản ghi #{deletingItem.id}
+                  </h3>
+                  <p className="text-xs text-stone-500 mt-0.5">
+                    Hành động này sẽ xóa vĩnh viễn mẫu phản hồi khỏi hàng đợi.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => !isDeletingItem && setDeletingItem(null)}
+                disabled={isDeletingItem}
+                className="text-stone-400 hover:text-stone-600 p-1 rounded-lg cursor-pointer disabled:opacity-40"
+                aria-label="Đóng hộp thoại"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="bg-[#FDFBF7] border border-[#F1CCA6] rounded-xl p-3.5 space-y-2">
+              <p className="text-xs font-bold text-[#8C4905] uppercase tracking-wider">
+                Nội dung câu hỏi học sinh:
+              </p>
+              <p className="text-sm font-medium text-stone-800 line-clamp-3">
+                &ldquo;{deletingItem.user_query}&rdquo;
+              </p>
+              <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px] font-semibold text-stone-500">
+                <span>AI đoán: {deletingItem.predicted_agent}</span>
+                <ArrowRight size={12} className="text-[#C1762A]" />
+                <span>Đề xuất: {deletingItem.suggested_agent}</span>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2.5 border-t border-[#F6DECA] pt-4">
+              <button
+                type="button"
+                onClick={() => setDeletingItem(null)}
+                disabled={isDeletingItem}
+                className="px-4 py-2 text-xs md:text-sm font-bold text-stone-600 hover:bg-stone-100 rounded-xl transition-all cursor-pointer disabled:opacity-50"
+              >
+                Hủy bỏ
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmDeleteItem}
+                disabled={isDeletingItem}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs md:text-sm font-extrabold bg-red-600 hover:bg-red-700 text-white rounded-xl shadow-xs transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                {isDeletingItem ? (
+                  <RefreshCw size={15} className="animate-spin" />
+                ) : (
+                  <Trash2 size={15} />
+                )}
+                <span>{isDeletingItem ? "Đang xóa..." : "Xác nhận xóa"}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── 5. Modal Xác Nhận Bỏ Qua Hàng Loạt ── */}
+      {isBatchRejectModalOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/40 backdrop-blur-2xs flex items-center justify-center p-4 animate-in fade-in duration-200"
+          onClick={() => !isRejecting && setIsBatchRejectModalOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="reject-batch-modal-title"
+            className="bg-white rounded-2xl max-w-md w-full border border-[#F1CCA6] shadow-xl p-6 space-y-5 animate-in zoom-in-95 duration-200"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-amber-50 border border-amber-200 text-[#C1762A] flex items-center justify-center shrink-0">
+                  <AlertCircle size={18} />
+                </div>
+                <div>
+                  <h3
+                    id="reject-batch-modal-title"
+                    className="text-base font-extrabold text-[#8C4905]"
+                  >
+                    Bỏ qua {selectedIds.length} mẫu câu đã chọn?
+                  </h3>
+                  <p className="text-xs text-stone-500 mt-0.5">
+                    Các mẫu này sẽ được chuyển sang trạng thái REJECTED và không đưa vào huấn luyện.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => !isRejecting && setIsBatchRejectModalOpen(false)}
+                disabled={isRejecting}
+                className="text-stone-400 hover:text-stone-600 p-1 rounded-lg cursor-pointer disabled:opacity-40"
+                aria-label="Đóng hộp thoại"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="flex items-center justify-end gap-2.5 border-t border-[#F6DECA] pt-4">
+              <button
+                type="button"
+                onClick={() => setIsBatchRejectModalOpen(false)}
+                disabled={isRejecting}
+                className="px-4 py-2 text-xs md:text-sm font-bold text-stone-600 hover:bg-stone-100 rounded-xl transition-all cursor-pointer disabled:opacity-50"
+              >
+                Hủy bỏ
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmBatchReject}
+                disabled={isRejecting}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs md:text-sm font-extrabold bg-[#C1762A] hover:bg-[#8C4905] text-white rounded-xl shadow-xs transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                {isRejecting && <RefreshCw size={15} className="animate-spin" />}
+                <span>{isRejecting ? "Đang xử lý..." : `Xác nhận bỏ qua (${selectedIds.length})`}</span>
               </button>
             </div>
           </div>

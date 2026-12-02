@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from fastapi.testclient import TestClient
+import pytest
 from main import app
 import dependencies
 import models
@@ -31,7 +32,15 @@ def mock_user():
     return current_mock_user
 
 
-app.dependency_overrides[dependencies.get_current_user] = mock_user
+@pytest.fixture(autouse=True)
+def override_auth_user():
+    prev = app.dependency_overrides.get(dependencies.get_current_user)
+    app.dependency_overrides[dependencies.get_current_user] = mock_user
+    yield
+    if prev is not None:
+        app.dependency_overrides[dependencies.get_current_user] = prev
+    else:
+        app.dependency_overrides.pop(dependencies.get_current_user, None)
 
 # ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -283,7 +292,7 @@ def test_bookmark_table_exists():
 
 
 def test_bookmark_unique_index_exists():
-    """Index UNIQUE(student_id, session_id) tồn tại trên problem_bookmarks."""
+    """Index (student_id, session_id) tồn tại trên problem_bookmarks (hỗ trợ nhiều bài/session theo US 8.2)."""
     from sqlalchemy import text
     from database import engine
     with engine.connect() as conn:
@@ -294,9 +303,10 @@ def test_bookmark_unique_index_exists():
               AND indexname = 'ix_bookmarks_student_session';
         """))
         row = result.fetchone()
-    assert row is not None, "UNIQUE index ix_bookmarks_student_session không tồn tại!"
-    assert "UNIQUE" in row[1].upper()
-    print(f"  [OK] UNIQUE index: {row[0]}")
+    assert row is not None, "Index ix_bookmarks_student_session không tồn tại!"
+    indexdef = row[1].lower()
+    assert "student_id" in indexdef and "session_id" in indexdef, f"Index thiếu cột: {row[1]}"
+    print(f"  [OK] Index: {row[0]} -> {row[1]}")
 
 
 def test_bookmark_student_created_index_exists():

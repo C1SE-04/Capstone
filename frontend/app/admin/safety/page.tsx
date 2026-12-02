@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useMemo, useCallback, useSyncExternalStore, useEffect, Suspense } from "react";
+import { useState, useMemo, useCallback, useSyncExternalStore, useEffect, useLayoutEffect, Suspense } from "react";
 import { useSession } from "next-auth/react";
 import { useSearchParams } from "next/navigation";
 import Link from "next/link";
@@ -45,18 +45,6 @@ import {
   GraduationCap,
   AlertCircle,
 } from "lucide-react";
-import {
-  BarChart,
-  Bar,
-  XAxis,
-  YAxis,
-  CartesianGrid,
-  Tooltip,
-  ResponsiveContainer,
-  Cell,
-  PieChart,
-  Pie,
-} from "recharts";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
@@ -374,56 +362,23 @@ const VIOLATION_PIE_DATA = [
 ];
 
 // ==============================================================================
-// 1.1 DỮ LIỆU KHỞI TẠO ACTIVE LEARNING (US 10.4)
+// 1.1 TRẠNG THÁI MẶC ĐỊNH ACTIVE LEARNING (US 10.4 - Sẽ tải 100% số liệu thật từ API)
 // ==============================================================================
-const INITIAL_ACTIVE_LEARNING_ITEMS: AuditFeedbackItem[] = [
-  {
-    id: 101,
-    user_query: "Sao 1/2 lại nhỏ hơn 3/4 hả thầy, số 2 nhỏ hơn 4 mà?",
-    predicted_agent: "SCAFFOLDING",
-    suggested_agent: "MISCONCEPTION",
-    status: "PENDING",
-    created_at: "2026-11-10T14:32:00Z",
-  },
-  {
-    id: 102,
-    user_query: "Số nguyên tố là gì vậy ạ, số 1 có phải số nguyên tố không?",
-    predicted_agent: "MISCONCEPTION",
-    suggested_agent: "KNOWLEDGE_TRACING",
-    status: "PENDING",
-    created_at: "2026-11-10T15:10:00Z",
-  },
-  {
-    id: 103,
-    user_query: "Bot cùi bắp quá, giải bài này mau không tao đập máy!",
-    predicted_agent: "MISCONCEPTION",
-    suggested_agent: "SAFETY",
-    status: "PENDING",
-    created_at: "2026-11-10T16:05:00Z",
-  },
-  {
-    id: 104,
-    user_query: "Hướng dẫn em từng bước tính diện tích tam giác vuông với ạ",
-    predicted_agent: "KNOWLEDGE_TRACING",
-    suggested_agent: "SCAFFOLDING",
-    status: "PENDING",
-    created_at: "2026-11-11T09:20:00Z",
-  },
-];
+const INITIAL_ACTIVE_LEARNING_ITEMS: AuditFeedbackItem[] = [];
 
 const INITIAL_AL_STATS: ActiveLearningStats = {
   success: true,
-  pending_count: 4,
-  approved_count: 12,
-  rejected_count: 3,
-  total_feedbacks: 19,
-  total_training_samples: 117,
-  last_model_update: "2026-11-10T10:00:00Z",
+  pending_count: 0,
+  approved_count: 0,
+  rejected_count: 0,
+  total_feedbacks: 0,
+  total_training_samples: 0,
+  last_model_update: null,
   intents_distribution: {
-    MISCONCEPTION: 35,
-    KNOWLEDGE_TRACING: 28,
-    SAFETY: 24,
-    SCAFFOLDING: 30,
+    MISCONCEPTION: 0,
+    KNOWLEDGE_TRACING: 0,
+    SAFETY: 0,
+    SCAFFOLDING: 0,
   },
 };
 
@@ -521,15 +476,34 @@ function AdminSafetyContent() {
   const [isMlConvLoading, setIsMlConvLoading] = useState(false);
   const [mlModalOpen, setMlModalOpen] = useState(false);
 
+  const accessToken = (session as { access_token?: string })?.access_token || "";
+
   const getAuthHeaders = useCallback((): Record<string, string> => {
-    const token = (session as { access_token?: string })?.access_token || "";
     const h: Record<string, string> = { "Content-Type": "application/json" };
-    if (token) h["Authorization"] = `Bearer ${token}`;
+    if (accessToken) h["Authorization"] = `Bearer ${accessToken}`;
     return h;
-  }, [session]);
+  }, [accessToken]);
 
   const fetchMlData = useCallback(async (page = 1) => {
-    setIsMlLoading(true);
+    if (!accessToken) return;
+    const isDefaultQuery =
+      page === 1 && mlAgentFilter === "ALL" && !mlSearch.trim() && !mlDateFrom && !mlDateTo;
+    let hasCache = false;
+    if (isDefaultQuery && typeof window !== "undefined") {
+      try {
+        const cached = sessionStorage.getItem("sk_admin_ml_cache");
+        if (cached) {
+          const parsed = JSON.parse(cached);
+          if (Array.isArray(parsed.items)) setMlItems(parsed.items);
+          if (typeof parsed.total === "number") setMlTotal(parsed.total);
+          if (parsed.stats) setMlStats(parsed.stats);
+          hasCache = true;
+        }
+      } catch {
+        // Bỏ qua lỗi cache
+      }
+    }
+    if (!hasCache) setIsMlLoading(true);
     try {
       const backendUrl = process.env.NEXT_PUBLIC_BACKEND_URL || "http://127.0.0.1:8000";
       const qs = new URLSearchParams();
@@ -545,22 +519,43 @@ function AdminSafetyContent() {
         fetch(`${backendUrl}/api/admin/message-logs/stats`, { headers: getAuthHeaders() }),
       ]);
 
+      let nextItems: MessageLogItem[] | null = null;
+      let nextTotal: number | null = null;
+      let nextStats: MessageLogStats | null = null;
+
       if (listRes.status === "fulfilled" && listRes.value.ok) {
         const data: MessageLogListResponse = await listRes.value.json();
-        setMlItems(data.items || []);
-        setMlTotal(data.total || 0);
+        nextItems = data.items || [];
+        nextTotal = data.total || 0;
+        setMlItems(nextItems);
+        setMlTotal(nextTotal);
         setMlPage(data.page || 1);
       }
       if (statsRes.status === "fulfilled" && statsRes.value.ok) {
         const data: MessageLogStats = await statsRes.value.json();
+        nextStats = data;
         setMlStats(data);
+      }
+      if (isDefaultQuery && typeof window !== "undefined" && (nextItems || nextStats)) {
+        try {
+          sessionStorage.setItem(
+            "sk_admin_ml_cache",
+            JSON.stringify({
+              items: nextItems ?? mlItems,
+              total: nextTotal ?? mlTotal,
+              stats: nextStats ?? mlStats,
+            })
+          );
+        } catch {
+          // Bỏ qua
+        }
       }
     } catch (err) {
       console.warn("[MessageLogs] fetch error:", err);
     } finally {
       setIsMlLoading(false);
     }
-  }, [getAuthHeaders, mlAgentFilter, mlSearch, mlDateFrom, mlDateTo]);
+  }, [accessToken, getAuthHeaders, mlAgentFilter, mlSearch, mlDateFrom, mlDateTo]);
 
   const fetchMlConversation = useCallback(async (msgId: string) => {
     setIsMlConvLoading(true);
@@ -581,8 +576,9 @@ function AdminSafetyContent() {
   }, [getAuthHeaders]);
 
   useEffect(() => {
-    if (activeTab === "MESSAGE_LOGS") fetchMlData(1);
-  }, [activeTab, mlAgentFilter, mlDateFrom, mlDateTo]);
+    if (activeTab === "MESSAGE_LOGS" && accessToken) fetchMlData(1);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab, accessToken, mlAgentFilter, mlDateFrom, mlDateTo]);
 
   // ── Active Learning State ────────────────────────────────────────────────────
   const [alFeedbacks, setAlFeedbacks] = useState<AuditFeedbackItem[]>(INITIAL_ACTIVE_LEARNING_ITEMS);
@@ -594,12 +590,29 @@ function AdminSafetyContent() {
 
   // Fetch Active Learning Data (T10.4.5)
   const fetchActiveLearningData = useCallback(async () => {
-    setIsAlLoading(true);
+    if (!accessToken) return;
+    const isDefaultAl = !alSearchQuery.trim() && alAgentFilter === "ALL";
+    let hasCache = false;
+    if (isDefaultAl && typeof window !== "undefined") {
+      try {
+        const cached = sessionStorage.getItem("sk_admin_al_cache");
+        if (cached) {
+          const parsed = JSON.parse(cached);
+          if (Array.isArray(parsed.items)) setAlFeedbacks(parsed.items);
+          if (parsed.stats) setAlStats(parsed.stats);
+          hasCache = true;
+        }
+      } catch {
+        // Bỏ qua
+      }
+    }
+    if (!hasCache) setIsAlLoading(true);
     try {
       const backendUrl = process.env.NEXT_PUBLIC_BACKEND_URL || "http://127.0.0.1:8000";
-      const token = (session as { access_token?: string })?.access_token || "";
-      const headers: Record<string, string> = { "Content-Type": "application/json" };
-      if (token) headers["Authorization"] = `Bearer ${token}`;
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${accessToken}`,
+      };
 
       const queryParams = new URLSearchParams();
       if (alSearchQuery.trim()) queryParams.append("search", alSearchQuery.trim());
@@ -610,17 +623,36 @@ function AdminSafetyContent() {
         fetch(`${backendUrl}/api/admin/active-learning/stats`, { headers }),
       ]);
 
+      let nextFeedbacks: AuditFeedbackItem[] | null = null;
+      let nextAlStats: ActiveLearningStats | null = null;
+
       if (feedbacksRes.status === "fulfilled" && feedbacksRes.value.ok) {
         const data = await feedbacksRes.value.json();
         if (data.items && Array.isArray(data.items)) {
-          setAlFeedbacks(data.items);
+          const items: AuditFeedbackItem[] = data.items;
+          nextFeedbacks = items;
+          setAlFeedbacks(items);
         }
       }
 
       if (statsRes.status === "fulfilled" && statsRes.value.ok) {
         const data = await statsRes.value.json();
         if (data.success !== false) {
+          nextAlStats = data;
           setAlStats(data);
+        }
+      }
+      if (isDefaultAl && typeof window !== "undefined" && (nextFeedbacks || nextAlStats)) {
+        try {
+          sessionStorage.setItem(
+            "sk_admin_al_cache",
+            JSON.stringify({
+              items: nextFeedbacks ?? alFeedbacks,
+              stats: nextAlStats ?? alStats,
+            })
+          );
+        } catch {
+          // Bỏ qua
         }
       }
     } catch (err) {
@@ -628,7 +660,70 @@ function AdminSafetyContent() {
     } finally {
       setIsAlLoading(false);
     }
-  }, [session, alSearchQuery, alAgentFilter]);
+  }, [accessToken, alSearchQuery, alAgentFilter]);
+
+  // Hydrate tức thì cache sessionStorage trước khi paint (triệt tiêu hoàn toàn 1 frame nháy về 0/4)
+  useLayoutEffect(() => {
+    if (typeof window === "undefined") return;
+    try {
+      const cachedMl = sessionStorage.getItem("sk_admin_ml_cache");
+      if (cachedMl) {
+        const parsed = JSON.parse(cachedMl);
+        if (Array.isArray(parsed.items)) setMlItems(parsed.items);
+        if (typeof parsed.total === "number") setMlTotal(parsed.total);
+        if (parsed.stats) setMlStats(parsed.stats);
+      }
+      const cachedAl = sessionStorage.getItem("sk_admin_al_cache");
+      if (cachedAl) {
+        const parsed = JSON.parse(cachedAl);
+        if (Array.isArray(parsed.items)) setAlFeedbacks(parsed.items);
+        if (parsed.stats) setAlStats(parsed.stats);
+      }
+    } catch {
+      // Bỏ qua lỗi cache
+    }
+  }, []);
+
+  // Đồng bộ badge số lượng câu chờ duyệt thật trên Tab 2 ngay khi vào trang
+  useEffect(() => {
+    if (!accessToken) return;
+    let ignore = false;
+    const syncAlStatsOnly = async () => {
+      try {
+        const backendUrl = process.env.NEXT_PUBLIC_BACKEND_URL || "http://127.0.0.1:8000";
+        const res = await fetch(`${backendUrl}/api/admin/active-learning/stats`, {
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${accessToken}`,
+          },
+        });
+        if (res.ok && !ignore) {
+          const data = await res.json();
+          if (data.success !== false) {
+            setAlStats(data);
+            try {
+              const prevRaw = sessionStorage.getItem("sk_admin_al_cache");
+              const prevParsed = prevRaw ? JSON.parse(prevRaw) : {};
+              sessionStorage.setItem(
+                "sk_admin_al_cache",
+                JSON.stringify({ items: prevParsed.items, stats: data })
+              );
+            } catch {
+              // Bỏ qua
+            }
+          }
+        }
+      } catch {
+        // Bỏ qua lỗi mạng nền
+      }
+    };
+    if (activeTab !== "ACTIVE_LEARNING") {
+      syncAlStatsOnly();
+    }
+    return () => {
+      ignore = true;
+    };
+  }, [accessToken, activeTab]);
 
   // Tự động load dữ liệu Active Learning khi chuyển sang Tab 2
   useEffect(() => {

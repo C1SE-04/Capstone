@@ -197,6 +197,7 @@ export default function TryPage() {
     },
   ]);
   const [inputValue, setInputValue] = useState("");
+  const [gradeLevel, setGradeLevel] = useState<number>(6);
   const [isTyping, setIsTyping] = useState(false);
 
   // Modal states (Task 113)
@@ -328,6 +329,7 @@ export default function TryPage() {
           session_id: sessionId,
           prompt: trimmed,
           problem_context: null, // Chế độ dùng thử: không có bài toán cụ thể
+          grade_level: gradeLevel,
         }),
       });
 
@@ -437,6 +439,35 @@ export default function TryPage() {
           Đăng nhập →
         </button>
       </header>
+
+      {/* ── Grade Selector (Lớp 4 - Lớp 9) ── */}
+      <div className="w-full bg-[#F7ECE1]/90 border-b border-[#C1762A]/10 px-4 py-2">
+        <div
+          className="max-w-2xl mx-auto flex flex-wrap items-center justify-center gap-1.5"
+          role="group"
+          aria-label="Chọn khối lớp"
+        >
+          <span className="text-xs font-semibold text-[#8C4905]/80 mr-1">
+            Khối lớp:
+          </span>
+          {[4, 5, 6, 7, 8, 9].map((grade) => (
+            <button
+              key={grade}
+              type="button"
+              id={`try-grade-${grade}`}
+              onClick={() => setGradeLevel(grade)}
+              aria-pressed={gradeLevel === grade}
+              className={`px-3 py-1 rounded-full text-xs font-bold transition-all cursor-pointer ${
+                gradeLevel === grade
+                  ? "bg-[#C1762A] text-white shadow-xs"
+                  : "bg-white/80 text-[#8C4905] border border-[#C1762A]/20 hover:bg-[#F1CCA6]/60"
+              }`}
+            >
+              Lớp {grade}
+            </button>
+          ))}
+        </div>
+      </div>
 
       {/* ── Chat area ── */}
       <div className="flex-1 overflow-y-auto px-4 py-6 max-w-2xl w-full mx-auto flex flex-col gap-4">

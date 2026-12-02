@@ -99,11 +99,9 @@ export function BadgeModal({
     if (!isOpen || !isCelebrating) return;
 
     const loadFireworks = async () => {
-      const candidates = [
-        fireworksLottieSrc,
-        "/lottie/fireworks.json",
-        "/lottie/confetti.json",
-      ];
+      const candidates = Array.from(
+        new Set([fireworksLottieSrc, "/lottie/fireworks.json"].filter(Boolean))
+      );
       for (const src of candidates) {
         try {
           const res = await fetch(src);

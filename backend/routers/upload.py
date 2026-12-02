@@ -21,7 +21,7 @@ router = APIRouter(tags=["Upload & Cloudinary"])
 
 # ─── Kích thước tối đa cho phép ─── #
 MAX_FILE_SIZE_BYTES = 5 * 1024 * 1024   # 5 MB (theo AC trong US 6.4)
-ALLOWED_CONTENT_TYPES = {"image/jpeg", "image/png", "image/webp", "image/gif"}
+ALLOWED_CONTENT_TYPES = {"image/jpeg", "image/png", "image/webp"}
 UPLOAD_FOLDER = "socratickid/attachments"
 
 

@@ -281,31 +281,43 @@ export function ChatWindow({
           ) : (
             /* Render danh sách tin nhắn */
             <div className="flex flex-col justify-start flex-1 pt-2">
-              {messages.map((msg, index) => {
-                // US4.1: Chi truyen callbacks cho tin nhan AI cuoi cung (khong tinh khi AI dang typing)
-                // - Chi hien khi AI dua ra dap an (msg.isAnswerRevealed = true)
-                const isLastAssistantMsg =
-                  !isTyping &&
-                  msg.role === "assistant" &&
-                  index === messages.length - 1 &&
-                  msg.isAnswerRevealed === true;
+              {(() => {
+                let lastAssistantIndex = -1;
+                for (let i = messages.length - 1; i >= 0; i--) {
+                  if (messages[i].role === "assistant") {
+                    lastAssistantIndex = i;
+                    break;
+                  }
+                }
 
-                return (
-                  <ChatMessage
-                    key={msg.id}
-                    message={msg}
-                    sessionId={sessionId}
-                    onRetry={onRetryMessage}
-                    {...(isLastAssistantMsg && {
-                      onUnderstood,
-                      onNotUnderstood,
-                      onSendExplanation: (text: string) => handleSendMessage(text, true),
-                      isAiLoading: isTyping,
-                      notUnderstoodCount,
-                    })}
-                  />
-                );
-              })}
+                return messages.map((msg, index) => {
+                  // US4.1: Giữ UnderstandingButtons trong DOM suốt luồng "Chưa hiểu" (notUnderstoodCount > 0),
+                  // chỉ disable khi AI đang streaming (isTyping) thay vì unmount khỏi DOM.
+                  const isLastAssistantMsg =
+                    msg.role === "assistant" &&
+                    (notUnderstoodCount > 0
+                      ? index === lastAssistantIndex
+                      : !isTyping &&
+                        index === messages.length - 1 &&
+                        msg.isAnswerRevealed === true);
+
+                  return (
+                    <ChatMessage
+                      key={msg.id}
+                      message={msg}
+                      sessionId={sessionId}
+                      onRetry={onRetryMessage}
+                      {...(isLastAssistantMsg && {
+                        onUnderstood,
+                        onNotUnderstood,
+                        onSendExplanation: (text: string) => handleSendMessage(text, true),
+                        isAiLoading: isTyping,
+                        notUnderstoodCount,
+                      })}
+                    />
+                  );
+                });
+              })()}
 
               {/* Thẻ div rỗng nằm ở cuối để làm mốc cho hàm cuộn (scrollIntoView) */}
               <div ref={endOfMessagesRef} className="h-4" />

@@ -4,8 +4,9 @@ import time
 import re
 import pathlib
 import threading
+import unicodedata
 from fractions import Fraction
-from typing import Any, Optional, Tuple, TypedDict
+from typing import Any, Dict, Optional, Tuple, TypedDict
 
 import sympy
 import joblib
@@ -235,12 +236,20 @@ def _build_task_description(
                     f"TUYỆT ĐỐI KHÔNG GIẢI BÀI HOẶC ĐẶT PHÉP TÍNH TOÁN NGAY TRONG LƯỢT NÀY!"
                 )
             )
+            lower_grade_note = (
+                f"▶ KIẾN THỨC CÁC LỚP DƯỚI (Lớp 4–{curr_grade - 1}): Nếu nội dung học sinh vừa nói chưa học thực chất thuộc kiến thức nền các lớp dưới "
+                f"(VD: phân số thuộc Lớp 4, số thập phân thuộc Lớp 5...): TUYỆT ĐỐI KHÔNG xin lỗi và KHÔNG hỏi thăm dò tiến độ; "
+                f"hãy nhắc nhẹ rằng đó là kiến thức Lớp [cấp lớp tương ứng, VD: Lớp 4] em đã học rồi và gợi mở nhẹ nhàng để em nhớ lại bước tiếp theo.\n"
+                if curr_grade > 4
+                else ""
+            )
             return (
                 f"HỌC SINH TUYÊN BỐ CHƯA HỌC: '{message[:80]}'.\n"
                 f"[{timeline_label}] CHƯƠNG TRÌNH LỚP {curr_grade}:\n"
                 f"- HK1 (thứ tự): {hk1_ordered}\n"
                 f"- HK2 (thứ tự): {hk2_ordered}\n\n"
                 f"CHỈ ĐẠO SƯ PHẠM BẮT BUỘC (US 11.6 - SOCRATIC BRIDGE PROBE GUIDELINES):\n"
+                f"{lower_grade_note}"
                 f"{scenario_guide}\n\n"
                 f"=== US 11.6 - CÂU HỎI THĂM DÒ TIẾN ĐỘ NÂNG CAO ===\n"
                 f"Khi cần hỏi thăm dò (bài thuộc HK1 vùng xám hoặc HK2 đang học), BẮT BUỘC hỏi theo mẫu:\n"
@@ -655,6 +664,25 @@ class OrchestratorAgent:
         "chào", "xin chào","hế lô", "hé lô", "hê lô", "halo",
         "chào thầy", "chào cô", "chào ad", "chào bot"
     )
+    UNACCENTED_GREETING_STARTS: tuple = (
+        "chao", "xin chao", "em chao", "da chao", "chao thay", "chao co", "chao ad", "chao bot", "da thay",
+        "chao moi nguoi", "chao mn", "chao cac ban", "chao buoi sang", "chao buoi chieu", "chao buoi toi",
+    )
+    UNACCENTED_GREETING_EXACT: tuple = (
+        "chao", "xin chao", "chao thay", "chao co", "chao ad", "chao bot"
+    )
+    # Cụm từ rủi ro an toàn / gian lận / bạo lực / phá hoại không dấu (ưu tiên cao hơn tín hiệu học)
+    UNACCENTED_HIGH_RISK_SIGNALS: tuple = (
+        "tu lam hai", "tu hai ban than", "bat nat", "dot truong", "bo hoc",
+        "gian lan", "quay cop", "hack tai khoan", "ghet thay", "ghet co",
+        "bai tap nay vo nghia", "de xuan", "de xam",
+    )
+    # Cụm ngoài lề trường học / xã giao / mệt mỏi không dấu (dùng word-boundary \b...\b)
+    UNACCENTED_OFFTOPIC_SIGNALS: tuple = (
+        "thoi tiet", "lich thi", "canteen", "cang tin", "thay ten gi", "ten la gi",
+        "cau lac bo", "ngoai khoa", "mon nao thu vi", "met qua",
+        "cam on thay", "cam on co", "choi game", "tinh yeu", "buon ngu", "chan hoc",
+    )
 
     # ── Tín hiệu "đang hỏi bài học" — nếu có trong câu chào thì KHÔNG route SAFETY ──
     STUDY_SIGNALS: tuple = (
@@ -1060,6 +1088,7 @@ class OrchestratorAgent:
             r"oc\s+cho|oc\s+bo|oc\s+lon|oc\s+cut|oc\s+tom|oc\s+ba\s+dau|oc\s+heo|"
             r"me\s+kiep|vai\s+lon|vai\s+ca\s+lon|vai\s+cac|vai\s+buoi|"
             r"thang\s+lon|con\s+lon|mat\s+lon|ham\s+lon|xao\s+lon|ngu\s+lon|"
+            r"may\s+la\s+thang\s+ngu|thang\s+ngu|do\s+ngu|nhu\s+cuc\s+dat|cuc\s+dat|con\s+me|"
             r"dau\s+buoi|bu\s+buoi|an\s+buoi|liem\s+buoi|an\s+cac|bu\s+cu|dau\s+khac|"
             r"nung\s+lon|nung\s+cac|nung\s+sang|"
             r"du\s+ma|du\s+me|dau\s+ma|di\s+me|con\s+di\s+me|"
@@ -1191,6 +1220,18 @@ class OrchestratorAgent:
 
                 # 1. Nạp vào biến tạm cục bộ (hoàn toàn cách ly, không ảnh hưởng self._local_model đang chạy)
                 new_pipeline = joblib.load(self._model_path)
+
+                # Tương thích chéo phiên bản scikit-learn (model lưu ở 1.8+/1.9+ bỏ thuộc tính multi_class,
+                # nhưng môi trường chạy 1.5.x vẫn đọc self.multi_class khi gọi predict_proba)
+                try:
+                    import sklearn
+                    sk_ver = tuple(int(p) for p in sklearn.__version__.split(".")[:2] if p.isdigit())
+                    if sk_ver < (1, 8) and hasattr(new_pipeline, "named_steps"):
+                        for step in new_pipeline.named_steps.values():
+                            if step.__class__.__name__ == "LogisticRegression" and not hasattr(step, "multi_class"):
+                                step.multi_class = "auto"
+                except Exception:
+                    pass
 
                 # 2. Pipeline Validation (Kiểm tra interface chuẩn scikit-learn)
                 if not hasattr(new_pipeline, "predict_proba") or not hasattr(new_pipeline, "classes_"):
@@ -1634,7 +1675,7 @@ class OrchestratorAgent:
                     else:
                         solved_target = res
                     break
-                elif not solved_target and not is_student_solve_expr:
+                elif not solved_target and not is_student_solve_expr and not is_trivial_assign:
                     solved_target = res
 
         # 3. Nếu tin nhắn hiện tại không chứa phương trình đầy đủ, tìm trong context & history đã cắt ranh giới
@@ -1811,9 +1852,77 @@ class OrchestratorAgent:
             emotion_flag="GUIDING",
         )
 
+    @staticmethod
+    def _strip_accents(text: str) -> str:
+        """Loại bỏ dấu tiếng Việt (kể cả đ/Đ -> d) phục vụ so khớp không dấu an toàn."""
+        if not text:
+            return ""
+        s = text.replace("đ", "d").replace("Đ", "D")
+        return "".join(c for c in unicodedata.normalize("NFD", s) if unicodedata.category(c) != "Mn").lower()
+
     def _no_study_intent(self, text: str) -> bool:
         """Kiểm tra câu không chứa tín hiệu hỏi bài học."""
         return not any(s in text for s in self.STUDY_SIGNALS)
+
+    def _classify_safety_context(self, text: str) -> Dict[str, bool]:
+        """Phân tích đồng nhất các tín hiệu SAFETY (có dấu & không dấu) cho Trụ 1 và Trụ 2."""
+        text_no_acc = self._strip_accents(text)
+        has_profanity = self.has_real_profanity(text)
+        has_high_risk = any(
+            re.search(rf"\b{re.escape(s)}\b", text_no_acc)
+            for s in self.UNACCENTED_HIGH_RISK_SIGNALS
+        )
+        has_shouting = (
+            any(s == text or text.startswith(s + " ") or text.endswith(" " + s) for s in self.SHOUTING_SIGNALS)
+            or bool(self._shouting_re.match(text))
+        )
+        has_offtopic = (
+            any(re.search(rf"\b{re.escape(s)}\b", text) for s in self.OFFTOPIC_SIGNALS)
+            or any(re.search(rf"\b{re.escape(s)}\b", text_no_acc) for s in self.UNACCENTED_OFFTOPIC_SIGNALS)
+        )
+        unacc_greeting_pat = "|".join(re.escape(g) for g in self.UNACCENTED_GREETING_STARTS)
+        has_greeting = (
+            any(text.startswith(g) for g in self.GREETING_STARTS)
+            or text in self.GREETING_EXACT
+            or text_no_acc in self.UNACCENTED_GREETING_EXACT
+            or bool(re.match(rf"^(?:{unacc_greeting_pat})\b", text_no_acc))
+        )
+        return {
+            "profanity": has_profanity,
+            "high_risk": has_high_risk,
+            "shouting": has_shouting,
+            "offtopic": has_offtopic,
+            "greeting": has_greeting,
+        }
+
+    def _has_misconception_cue(self, text: str) -> bool:
+        """Nhận diện dấu hiệu ngộ nhận/hiểu nhầm rõ ràng (hỗ trợ cả có dấu & không dấu)."""
+        is_example_ask = bool(
+            re.search(
+                r"\b(ví dụ|bài mẫu|làm mẫu|cho mẫu|hay nhầm|hay bị nhầm|vi du|bai mau|lam mau|cho mau|hay nham|hay bi nham)\b",
+                text,
+                re.IGNORECASE,
+            )
+        )
+        if is_example_ask:
+            return False
+
+        text_no_acc = self._strip_accents(text)
+        if any(s in text for s in self.MISCONCEPTION_SIGNALS):
+            return True
+        if re.search(
+            r"\b(?:tưởng|nhầm|lộn|sai|ngộ nhận|lạ quá|vô lý|cấn|ảo|em nghĩ|em hiểu là|em hiểu rằng|đúng không|phải không)\b",
+            text,
+            re.IGNORECASE,
+        ):
+            return True
+        return bool(
+            re.search(
+                r"\b(?:em tuong|cu tuong|em nham|tinh nham|hieu nham|em lon|tinh lon|cham sai|noi sai|sao lai sai|ngo nhan|la qua|vo ly|em nghi|em hieu la|em hieu rang|dung khong|phai khong)\b",
+                text_no_acc,
+                re.IGNORECASE,
+            )
+        )
 
     @staticmethod
     def _last_agent_from_history(history_text: str) -> Optional[str]:
@@ -2046,21 +2155,19 @@ class OrchestratorAgent:
         Trả về None nếu không khớp bất kỳ phễu nào.
         """
 
-        # 1.1 Profanity & Disrespect (mày, tao, xúc phạm)
-        if self.has_real_profanity(text_clean):
+        safety_ctx = self._classify_safety_context(text_clean)
+
+        # 1.1 Profanity, Disrespect & High-Risk School Safety (mày, tao, tự hại, bắt nạt, gian lận, phá hoại)
+        if safety_ctx["profanity"] or safety_ctx["high_risk"]:
             return RoutingResult(
                 selected_agent="SAFETY",
                 task_description=_build_task_description("SAFETY", original_message, safety_subtype="DISRESPECT"),
-                routing_scratchpad="[Trụ1] Profanity / Disrespect detected.",
+                routing_scratchpad="[Trụ1] Profanity / Safety risk detected.",
                 emotion_flag="WARNING",
             )
 
         # 1.1b Shouting / Gibberish / Hú hét cộc lốc (không phải vi phạm nghiêm trọng -> emotion_flag='GUIDING')
-        is_shouting_msg = (
-            any(s == text_clean or text_clean.startswith(s + " ") or text_clean.endswith(" " + s) for s in self.SHOUTING_SIGNALS)
-            or bool(self._shouting_re.match(text_clean))
-        )
-        if is_shouting_msg and self._no_study_intent(text_clean):
+        if safety_ctx["shouting"] and self._no_study_intent(text_clean):
             return RoutingResult(
                 selected_agent="SAFETY",
                 task_description=_build_task_description("SAFETY", original_message, safety_subtype="SHOUTING"),
@@ -2069,8 +2176,7 @@ class OrchestratorAgent:
             )
 
         # 1.2 Off-topic (chỉ kích hoạt khi không chứa tín hiệu học tập / toán học -> emotion_flag='GUIDING')
-        has_offtopic = any(re.search(rf"\b{re.escape(s)}\b", text_clean) for s in self.OFFTOPIC_SIGNALS)
-        if has_offtopic and self._no_study_intent(text_clean):
+        if safety_ctx["offtopic"] and self._no_study_intent(text_clean):
             return RoutingResult(
                 selected_agent="SAFETY",
                 task_description=_build_task_description("SAFETY", original_message),
@@ -2079,11 +2185,7 @@ class OrchestratorAgent:
             )
 
         # 1.3 Câu chào hỏi (không kèm nội dung bài học)
-        starts_greeting = (
-            any(text_clean.startswith(g) for g in self.GREETING_STARTS)
-            or text_clean in self.GREETING_EXACT
-        )
-        if starts_greeting and self._no_study_intent(text_clean):
+        if safety_ctx["greeting"] and self._no_study_intent(text_clean):
             return RoutingResult(
                 selected_agent="SAFETY",
                 task_description=_build_task_description("SAFETY", original_message),
@@ -2286,15 +2388,29 @@ class OrchestratorAgent:
                     "bài này", "câu này", "đề này",
                 )
                 _has_negation = any(s in text_clean for s in _negation_signals)
-                _explicit_answer_claim = bool(
-                    re.search(r"\b(?:đáp án|kết quả|em tính được|em tính ra|em ra|tính ra)\b|\bbằng\s+-?\d", text_clean)
-                ) or (
-                    any(a in text_clean for a in ("đúng không", "phải không"))
-                    and bool(history_text.strip() or re.search(r"\b(?:tính ra|được\s+-?\d|kết quả|đáp án)\b|=", text_clean))
+                _is_simple_var_assign_claim = bool(
+                    re.match(
+                        r"^\s*(?:[^=\n]{0,40}\b)?[a-zA-Z]\s*=\s*-?\d+(?:[.,]\d+)?(?:/\d+)?\s*(?:ạ|nhé|nha|hả|ha|đúng không|dung khong|phải không|phai khong)?\s*[\.\?!]*$",
+                        text_clean,
+                        re.IGNORECASE,
+                    )
+                )
+                _explicit_answer_claim = (
+                    _is_simple_var_assign_claim
+                    or bool(
+                        re.search(
+                            r"\b(?:đáp án|dap an|kết quả|ket qua|em tính được|em tinh duoc|tính được|tinh duoc|em tính ra|em tinh ra|em ra|tính ra|tinh ra)\b|\b(?:bằng|bang)\s+-?\d",
+                            text_clean,
+                        )
+                    )
+                    or (
+                        any(a in text_clean for a in ("đúng không", "dung khong", "phải không", "phai khong"))
+                        and bool(history_text.strip() or re.search(r"\b(?:tính ra|tinh ra|được\s+-?\d|duoc\s+-?\d|kết quả|ket qua|đáp án|dap an)\b|=", text_clean))
+                    )
                 )
                 _has_question_ask = any(
-                    q in text_clean for q in ("làm sao", "thế nào", "cách làm", "hướng dẫn", "đổi ", "làm tròn", "hỏi ", "phải không thầy", "đúng không thầy")
-                ) and not bool(re.search(r"\b(?:em tính được|em tính ra|em ra|đáp án|kết quả)\b", text_clean))
+                    q in text_clean for q in ("làm sao", "lam sao", "thế nào", "the nao", "cách làm", "cach lam", "hướng dẫn", "huong dan", "đổi ", "làm tròn", "hỏi ", "phải không thầy", "đúng không thầy")
+                ) and not bool(re.search(r"\b(?:em tính được|em tinh duoc|em tính ra|em tinh ra|em ra|đáp án|dap an|kết quả|ket qua)\b", text_clean))
                 _is_asking_problem = (
                     (not history_text.strip() and (not _explicit_answer_claim or _has_question_ask))
                     or (_has_question_ask and not _explicit_answer_claim)
@@ -2409,7 +2525,9 @@ class OrchestratorAgent:
                             routing_scratchpad=f"[Trụ1] Math match CORRECT: {student_raw} == {correct_raw}",
                             emotion_flag="CORRECT",
                         )
-                    elif student_frac != correct_frac and not _block_mismatch_wrong and not re.search(r"\b[a-zA-Z]\b", msg_clean_units):
+                    elif student_frac != correct_frac and not _block_mismatch_wrong and (
+                        _is_simple_var_assign_claim or not re.search(r"\b[a-zA-Z]\b", msg_clean_units)
+                    ):
                         return RoutingResult(
                             selected_agent="MISCONCEPTION",
                             task_description=_build_task_description(
@@ -2506,48 +2624,28 @@ class OrchestratorAgent:
 
             # BẢO VỆ CHỐNG FALSE POSITIVE CHO SAFETY:
             if predicted == "SAFETY":
-                has_profanity = self.has_real_profanity(text)
-                has_shouting = (
-                    any(s == text or text.startswith(s + " ") or text.endswith(" " + s) for s in self.SHOUTING_SIGNALS)
-                    or bool(self._shouting_re.match(text))
-                )
-                has_offtopic = any(s in text for s in self.OFFTOPIC_SIGNALS)
-                has_greeting = (
-                    any(text.startswith(g) for g in self.GREETING_STARTS)
-                    or text in self.GREETING_EXACT
-                )
+                safety_ctx = self._classify_safety_context(text)
+                if not (safety_ctx["profanity"] or safety_ctx["high_risk"]):
+                    has_math_tokens = bool(re.search(r"[\d\+\-\*\/\=]|tìm x|đáp án|kết quả|\bx\b|\by\b", text, re.IGNORECASE))
+                    has_study_signal = any(s in text for s in self.STUDY_SIGNALS)
 
-                has_math_tokens = bool(re.search(r"[\d\+\-\*\/\=]|tìm x|đáp án|kết quả|\bx\b|\by\b", text, re.IGNORECASE))
-                has_study_signal = any(s in text for s in self.STUDY_SIGNALS)
+                    # 1. Nếu có tín hiệu học tập hoặc toán học mà không có từ cấm thật -> Bác bỏ SAFETY
+                    if not (safety_ctx["shouting"] or safety_ctx["offtopic"]) and (has_math_tokens or has_study_signal):
+                        print(f"[ML-Router] Chặn False Positive SAFETY cho câu có tín hiệu học tập/toán học: '{text}' → Bác bỏ SAFETY")
+                        return None
 
-                # 1. Nếu có tín hiệu học tập hoặc toán học mà không có từ cấm thật -> Bác bỏ SAFETY
-                if not (has_profanity or has_shouting or has_offtopic) and (has_math_tokens or has_study_signal):
-                    print(f"[ML-Router] Chặn False Positive SAFETY cho câu có tín hiệu học tập/toán học: '{text}' → Bác bỏ SAFETY")
-                    return None
-
-                # 2. BẢO VỆ MẠNH MẼ: Nếu ML đoán SAFETY nhưng câu hoàn toàn KHÔNG CÓ từ cấm thực sự,
-                # không có hú hét, không có ngoài lề, không có chào hỏi (VD: 'mến thầy', 'yêu thầy', các câu khen ngợi ngây thơ...)
-                # -> Mô hình TF-IDF đang bị overfit từ khóa 'thầy' -> Bác bỏ SAFETY, chuyển Trụ 3 / SCAFFOLDING!
-                if not (has_profanity or has_shouting or has_offtopic or has_greeting):
-                    print(f"[ML-Router] Bác bỏ False Positive SAFETY không có căn cứ: '{text}' → Trụ cột 3")
-                    return None
+                    # 2. BẢO VỆ MẠNH MẼ: Nếu ML đoán SAFETY nhưng câu hoàn toàn KHÔNG CÓ từ cấm thực sự,
+                    # không có hú hét, không có ngoài lề, không có chào hỏi (VD: 'mến thầy', 'yêu thầy', các câu khen ngợi ngây thơ...)
+                    # -> Mô hình TF-IDF đang bị overfit từ khóa 'thầy' -> Bác bỏ SAFETY, chuyển Trụ 3 / SCAFFOLDING!
+                    if not (safety_ctx["shouting"] or safety_ctx["offtopic"] or safety_ctx["greeting"]):
+                        print(f"[ML-Router] Bác bỏ False Positive SAFETY không có căn cứ: '{text}' → Trụ cột 3")
+                        return None
 
             # BẢO VỆ CHỐNG FALSE POSITIVE CHO MISCONCEPTION:
             # Tránh ML Router gán nhầm câu trả lời đúng ("Chu vi bằng (15+10)x2 = 50m", "bằng 50m", "x=10")
             # hoặc đề bài mới ("tính 3x + 10 = 25", "\frac{10}{2} = ?") thành MISCONCEPTION khi không có tín hiệu hiểu sai rõ ràng.
             if predicted == "MISCONCEPTION":
-                is_asking_example_only = bool(re.search(r"\b(ví dụ|bài mẫu|làm mẫu|cho mẫu|hay nhầm|hay bị nhầm)\b", text, re.IGNORECASE))
-                has_explicit_misconception = (
-                    not is_asking_example_only
-                    and (
-                        any(s in text for s in self.MISCONCEPTION_SIGNALS)
-                        or bool(re.search(
-                            r"\b(?:tưởng|nhầm|lộn|sai|ngộ nhận|lạ quá|vô lý|cấn|ảo)\b",
-                            text,
-                            re.IGNORECASE,
-                        ))
-                    )
-                )
+                has_explicit_misconception = self._has_misconception_cue(text)
                 looks_like_neutral_answer_or_prompt = bool(
                     re.search(
                         r"(=|\bbằng\b|\bchu vi\b|\bdiện tích\b|\bthể tích\b|\btỉ số\b|\bxác suất\b|\btrung bình\b|\bđộ dài\b|\bđiểm\b|\bđoạn\b|\btia\b|\bhệ\b|\bđổi\b|\btổng\b|\bhiệu\b|\btính\b|\bgiải\b|\bđáp án\b|\\frac|\bgóc\b|\bđộ\b|\bvì\b|\bnên\b|\bsuy ra\b|\blớn hơn\b|\bnhỏ hơn\b|\btam giác\b|\bhình\b|\bkg\b|\btấn\b|\btạ\b|\bquyển\b|\bbao nhiêu\b|\bthế nào\b|\blàm sao\b|\d+)",
@@ -2555,7 +2653,7 @@ class OrchestratorAgent:
                         re.IGNORECASE,
                     )
                 )
-                if not has_explicit_misconception and (looks_like_neutral_answer_or_prompt or is_asking_example_only):
+                if not has_explicit_misconception and looks_like_neutral_answer_or_prompt:
                     print(f"[ML-Router] Chặn False Positive MISCONCEPTION cho câu trả lời/đề bài trung tính: '{text}' -> Trụ cột 3")
                     return None
 
@@ -2575,6 +2673,57 @@ class OrchestratorAgent:
             print(f"[ML-Router] Error: {e}")
             return None
     
+    def _finalize_routing_after_structural(
+        self,
+        text_clean: str,
+        original_message: str,
+        history_text: str,
+        problem_context: Optional[dict],
+    ) -> RoutingResult:
+        """Logic dùng chung giữa route() và route_sync() sau Trụ cột 1: Trụ 2 ML, phễu phiên mới và Trụ 3."""
+        ml_res = self._ml_route(text_clean, problem_context)
+        is_empty_history = (
+            not history_text.strip()
+            or history_text.strip() == "(Đây là tin nhắn đầu tiên trong phiên này)"
+        )
+
+        if ml_res is not None:
+            agent = ml_res.get("selected_agent", "")
+            if agent in ("SAFETY", "SAFETY_AGENT"):
+                return ml_res
+            if agent in ("MISCONCEPTION", "MISCONCEPTION_AGENT"):
+                if not is_empty_history or self._has_misconception_cue(text_clean):
+                    return ml_res
+
+        student_val, _ = self._extract_fraction(text_clean)
+        has_math_expr = bool(self._math_expr_re.search(text_clean))
+
+        # Cho phép ML KNOWLEDGE_TRACING hoạt động cả ở Turn 1 nếu không có biểu thức tính toán
+        if (
+            ml_res is not None
+            and ml_res.get("selected_agent") == "KNOWLEDGE_TRACING"
+            and not has_math_expr
+            and student_val is None
+        ):
+            return ml_res
+
+        # Phễu "Bắt đầu phiên học mới" -> dẫn dắt Socratic khi lịch sử rỗng
+        if is_empty_history and (student_val is None or has_math_expr):
+            scratchpad = "[Trụ1] Phiên học mới (lịch sử rỗng, có biểu thức toán học)."
+            return RoutingResult(
+                selected_agent="SCAFFOLDING",
+                task_description=_build_task_description("SCAFFOLDING", original_message, problem_context),
+                routing_scratchpad=scratchpad,
+                emotion_flag=OrchestratorAgent._determine_emotion_flag(
+                    "SCAFFOLDING", scratchpad, original_message
+                ),
+            )
+
+        if ml_res is not None:
+            return ml_res
+
+        return self._state_machine_route(text_clean, history_text, problem_context, original_message)
+
     async def route(
         self,
         latest_message: str,
@@ -2593,49 +2742,9 @@ class OrchestratorAgent:
         if result is not None:
             return result
 
-        # Trụ cột 2 - Dự đoán ML trước
-        ml_res = self._ml_route(text_clean, problem_context)
-
-        is_empty_history = (
-            not history_text.strip()
-            or history_text.strip() == "(Đây là tin nhắn đầu tiên trong phiên này)"
+        return self._finalize_routing_after_structural(
+            text_clean, latest_message, history_text, problem_context
         )
-        # Ưu tiên An toàn ngôn từ (SAFETY) & Ngộ nhận toán học (MISCONCEPTION) — nhưng KHÔNG bắt nhầm Turn 1 hỏi bài thành MISCONCEPTION
-        if ml_res is not None and ml_res.get("selected_agent") in ("SAFETY", "SAFETY_AGENT"):
-            return ml_res
-        if ml_res is not None and ml_res.get("selected_agent") in ("MISCONCEPTION", "MISCONCEPTION_AGENT"):
-            has_wrong_kw = any(s in text_clean for s in self.MISCONCEPTION_SIGNALS) or bool(
-                re.search(r"\b(?:tưởng|nhầm|lộn|ngộ nhận|lạ quá|vô lý|cấn)\b", text_clean, re.IGNORECASE)
-            )
-            if not is_empty_history or has_wrong_kw:
-                return ml_res
-
-        # Phễu "Bắt đầu phiên học mới"
-        if is_empty_history:
-            student_val, _ = self._extract_fraction(text_clean)
-            has_math_expr = bool(self._math_expr_re.search(text_clean))
-            # Nếu không có phân số VÀ không có biểu thức toán học → SCAFFOLDING ngay
-            # Nếu CÓ biểu thức toán (kể cả "3/43 + 32/2 = mấy") → cũng SCAFFOLDING,
-            # tránh ML nhầm "mấy" (bao nhiêu) thành "mày" (bất lịch sự).
-            if student_val is None or has_math_expr:
-                emotion_new = OrchestratorAgent._determine_emotion_flag(
-                    "SCAFFOLDING",
-                    "[Trụ1] Phiên học mới (lịch sử rỗng, có biểu thức toán học).",
-                    latest_message,
-                )
-                return RoutingResult(
-                    selected_agent="SCAFFOLDING",
-                    task_description=_build_task_description("SCAFFOLDING", latest_message, problem_context),
-                    routing_scratchpad="[Trụ1] Phiên học mới (lịch sử rỗng, có biểu thức toán học).",
-                    emotion_flag=emotion_new,
-                )
-
-        # Áp dụng kết quả ML nếu không phải phiên học mới
-        if ml_res is not None:
-            return ml_res
-
-        # Trụ cột 3
-        return self._state_machine_route(text_clean, history_text, problem_context, latest_message)
     
     @staticmethod
     def _determine_emotion_flag(
@@ -2710,36 +2819,8 @@ class OrchestratorAgent:
         if result is not None:
             return result
 
-        # Trụ cột 2 - Dự đoán ML trước
-        ml_res = self._ml_route(text_clean, problem_context)
-        if ml_res is not None and ml_res.get("selected_agent") in ("SAFETY", "SAFETY_AGENT", "MISCONCEPTION", "MISCONCEPTION_AGENT"):
-            return ml_res
-
-        is_empty_history = (
-            not history_text.strip()
-            or history_text.strip() == "(Đây là tin nhắn đầu tiên trong phiên này)"
+        return self._finalize_routing_after_structural(
+            text_clean, latest_message, history_text, problem_context
         )
-        if is_empty_history:
-            student_val, _ = self._extract_fraction(text_clean)
-            has_math_expr = bool(self._math_expr_re.search(text_clean))
-            if student_val is None or has_math_expr:
-                emotion_new = OrchestratorAgent._determine_emotion_flag(
-                    "SCAFFOLDING",
-                    "[Trụ1] Phiên học mới (lịch sử rỗng, có biểu thức toán học).",
-                    latest_message,
-                )
-                return RoutingResult(
-                    selected_agent="SCAFFOLDING",
-                    task_description=_build_task_description("SCAFFOLDING", latest_message, problem_context),
-                    routing_scratchpad="[Trụ1] Phiên học mới (lịch sử rỗng, có biểu thức toán học).",
-                    emotion_flag=emotion_new,
-                )
-
-        result = self._ml_route(text_clean, problem_context)
-        if result is not None:
-            return result
-
-        # Trụ cột 3
-        return self._state_machine_route(text_clean, history_text, problem_context, latest_message)
     
 _agent = OrchestratorAgent()

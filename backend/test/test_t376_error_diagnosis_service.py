@@ -31,7 +31,7 @@ def test_service_diagnose_success_mocked():
       "resolution_summary": "Thêm kiểm tra mẫu số khác 0",
       "fix_steps": ["Kiểm tra denominator > 0"],
       "code_patch": "if denom == 0: return 0",
-      "file_path": "backend/services/score.py",
+      "file_path": "backend/services/error_diagnosis_service.py",
       "line_number": 42,
       "confidence_score": 0.95,
       "model_used": "gemini-3.5-flash"
@@ -42,11 +42,12 @@ def test_service_diagnose_success_mocked():
         result = service.diagnose_error({
             "error_type": "CRASH_500",
             "message": "ZeroDivisionError: float division by zero",
-            "stack_trace": "File 'backend/services/score.py', line 42",
+            "stack_trace": "File 'backend/services/error_diagnosis_service.py', line 42",
         })
 
         assert isinstance(result, AiDiagnosisData)
         assert result.root_cause == "Lỗi chia cho 0 trong hàm tính điểm"
+        assert result.file_path == "backend/services/error_diagnosis_service.py"
         assert result.line_number == 42
         assert result.model_used == "gemini-3.5-flash"
 

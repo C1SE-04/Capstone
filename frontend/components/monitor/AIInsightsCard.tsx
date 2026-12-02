@@ -28,6 +28,7 @@ import {
 } from "lucide-react";
 import { format, parseISO } from "date-fns";
 import { vi } from "date-fns/locale";
+import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 
 export interface AiInsightReport {
   summary: string;
@@ -59,6 +60,7 @@ export function AIInsightsCard({ studentId, studentName }: AIInsightsCardProps) 
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [isGenerating, setIsGenerating] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [actionAlertMessage, setActionAlertMessage] = useState<string | null>(null);
 
   const backendUrl =
     process.env.NEXT_PUBLIC_BACKEND_URL || "http://127.0.0.1:8000";
@@ -117,7 +119,7 @@ export function AIInsightsCard({ studentId, studentName }: AIInsightsCardProps) 
       await fetchInsight();
     } catch (err: any) {
       console.error("[AIInsightsCard] Lỗi khi tạo phân tích lại:", err);
-      alert(err?.message || "Không thể phân tích lại lúc này.");
+      setActionAlertMessage(err?.message || "Không thể phân tích lại lúc này.");
     } finally {
       setIsGenerating(false);
     }
@@ -490,6 +492,17 @@ export function AIInsightsCard({ studentId, studentName }: AIInsightsCardProps) 
           </div>
         )}
       </div>
+
+      <ConfirmDialog
+        isOpen={Boolean(actionAlertMessage)}
+        onClose={() => setActionAlertMessage(null)}
+        onConfirm={() => setActionAlertMessage(null)}
+        title="Không thể tạo phân tích AI"
+        description={actionAlertMessage || ""}
+        confirmLabel="Đã hiểu"
+        hideCancel
+        variant="warning"
+      />
     </section>
   );
 }

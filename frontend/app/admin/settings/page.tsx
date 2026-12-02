@@ -34,6 +34,7 @@ import {
   Network,
 } from "lucide-react";
 import { authFetch } from "@/lib/authFetch";
+import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
@@ -315,6 +316,8 @@ export default function AdminSettingsPage() {
   const [toastType, setToastType] = useState<"success" | "info" | "error">(
     "success"
   );
+  const [rollbackConfirmAuditId, setRollbackConfirmAuditId] = useState<string | null>(null);
+  const [isResetConfirmOpen, setIsResetConfirmOpen] = useState<boolean>(false);
 
   const triggerToast = (
     msg: string,
@@ -332,12 +335,25 @@ export default function AdminSettingsPage() {
   // 2. TẢI CẤU HÌNH TỪ BACKEND QUA authFetch (GỌI TRỰC TIẾP API NEON & REDIS)
   // =====================================================================
   const loadSettings = useCallback(async () => {
-    setIsLoadingSettings(true);
+    let hasCache = false;
+    if (typeof window !== "undefined") {
+      try {
+        const cached = sessionStorage.getItem("sk_admin_settings_cache");
+        if (cached) {
+          setSettings(JSON.parse(cached));
+          hasCache = true;
+          setIsLoadingSettings(false);
+        }
+      } catch {
+        // Bỏ qua lỗi cache
+      }
+    }
+    if (!hasCache) setIsLoadingSettings(true);
     try {
       const res = await authFetch(`${BACKEND_URL}/admin/settings`);
       if (res.ok) {
         const data = await res.json();
-        setSettings({
+        const nextSettings = {
           primary_model: data.primary_model || "gemini-3.5-flash-lite",
           parent_insight_model: data.parent_insight_model || "gemini-3.5-flash",
           classifier_model: data.classifier_model || "gemini-3.1-flash-lite",
@@ -372,7 +388,13 @@ export default function AdminSettingsPage() {
           api_key_masked: data.api_key_masked || "••••••••",
           last_updated_at: data.last_updated_at || "Vừa khởi tạo",
           last_updated_by: data.last_updated_by || "admin@socratickid.vn",
-        });
+        };
+        setSettings(nextSettings);
+        try {
+          sessionStorage.setItem("sk_admin_settings_cache", JSON.stringify(nextSettings));
+        } catch {
+          // Bỏ qua
+        }
       } else {
         triggerToast("Không thể tải cấu hình từ server, vui lòng thử lại.", "error");
       }
@@ -386,11 +408,28 @@ export default function AdminSettingsPage() {
 
   // Tải danh sách audits
   const loadAudits = useCallback(async () => {
+    if (typeof window !== "undefined") {
+      try {
+        const cached = sessionStorage.getItem("sk_admin_audits_cache");
+        if (cached) {
+          const parsed = JSON.parse(cached);
+          if (Array.isArray(parsed)) setAudits(parsed);
+        }
+      } catch {
+        // Bỏ qua
+      }
+    }
     try {
       const res = await authFetch(`${BACKEND_URL}/admin/settings/audits?limit=10`);
       if (res.ok) {
         const data = await res.json();
-        setAudits(Array.isArray(data) ? data : []);
+        const nextAudits = Array.isArray(data) ? data : [];
+        setAudits(nextAudits);
+        try {
+          sessionStorage.setItem("sk_admin_audits_cache", JSON.stringify(nextAudits));
+        } catch {
+          // Bỏ qua
+        }
       }
     } catch (err) {
       console.warn("[Admin Settings] Không thể tải danh sách audits:", err);
@@ -634,15 +673,14 @@ export default function AdminSettingsPage() {
     }
   };
 
-  // Hoàn tác cấu hình 1-Click (AC-SET-07)
-  const handleRollback = async (auditId: string) => {
-    if (
-      !confirm(
-        "Bạn có chắc chắn muốn hoàn tác cấu hình hệ thống về phiên lịch sử này không?"
-      )
-    ) {
-      return;
-    }
+  // Mở modal xác nhận hoàn tác cấu hình 1-Click (AC-SET-07)
+  const handleRollback = (auditId: string) => {
+    setRollbackConfirmAuditId(auditId);
+  };
+
+  const handleConfirmRollback = async () => {
+    if (!rollbackConfirmAuditId) return;
+    const auditId = rollbackConfirmAuditId;
     setIsRollingBack(auditId);
     try {
       const res = await authFetch(
@@ -653,6 +691,7 @@ export default function AdminSettingsPage() {
       );
       if (res.ok) {
         triggerToast("Đã khôi phục thành công cấu hình phiên trước!", "success");
+        setRollbackConfirmAuditId(null);
         loadSettings();
         loadAudits();
       } else {
@@ -665,16 +704,15 @@ export default function AdminSettingsPage() {
     }
   };
 
-  // Đặt lại mặc định
+  // Mở modal xác nhận đặt lại mặc định
   const handleResetDefaults = () => {
-    if (
-      confirm(
-        "Bạn có chắc muốn đặt lại toàn bộ tham số về cấu hình mặc định chuẩn Sprint 10?"
-      )
-    ) {
-      setSettings(DEFAULT_SETTINGS);
-      triggerToast("Đã nạp lại cấu hình mặc định. Nhấn Lưu để lưu vào DB.", "info");
-    }
+    setIsResetConfirmOpen(true);
+  };
+
+  const handleConfirmResetDefaults = () => {
+    setSettings(DEFAULT_SETTINGS);
+    setIsResetConfirmOpen(false);
+    triggerToast("Đã nạp lại cấu hình mặc định. Nhấn Lưu để lưu vào DB.", "info");
   };
 
   return (
@@ -1909,6 +1947,32 @@ export default function AdminSettingsPage() {
           </div>
         </div>
       )}
+
+      {/* Modal xác nhận hoàn tác cấu hình */}
+      <ConfirmDialog
+        isOpen={Boolean(rollbackConfirmAuditId)}
+        onClose={() => setRollbackConfirmAuditId(null)}
+        onConfirm={handleConfirmRollback}
+        title="Hoàn tác cấu hình hệ thống?"
+        description="Bạn có chắc chắn muốn hoàn tác cấu hình hệ thống về phiên lịch sử này không?"
+        confirmLabel="Xác nhận khôi phục"
+        loadingLabel="Đang khôi phục..."
+        isLoading={Boolean(isRollingBack)}
+        variant="warning"
+        icon={<Undo2 size={18} />}
+      />
+
+      {/* Modal xác nhận đặt lại tham số mặc định */}
+      <ConfirmDialog
+        isOpen={isResetConfirmOpen}
+        onClose={() => setIsResetConfirmOpen(false)}
+        onConfirm={handleConfirmResetDefaults}
+        title="Đặt lại cấu hình mặc định?"
+        description="Bạn có chắc muốn đặt lại toàn bộ tham số về cấu hình mặc định?"
+        confirmLabel="Đặt lại mặc định"
+        variant="warning"
+        icon={<RotateCcw size={18} />}
+      />
     </div>
   );
 }

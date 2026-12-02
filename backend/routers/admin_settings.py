@@ -33,17 +33,10 @@ from services.system_config_service import (
     _get_sync_redis,
 )
 
-# Khởi tạo router chính thức với prefix /admin
+# Khởi tạo router chính thức với prefix /admin/settings
 router = APIRouter(
     prefix="/admin/settings",
     tags=["Admin Settings Hub (US 10.3)"],
-    dependencies=[Depends(dependencies.require_role(["ADMIN"]))],
-)
-
-# Router phụ để tương thích ngược cho các frontend gọi qua /admin/mock/settings trong giai đoạn chuyển đổi
-mock_compat_router = APIRouter(
-    prefix="/admin/mock/settings",
-    tags=["Admin Settings Hub (US 10.3 Compatibility)"],
     dependencies=[Depends(dependencies.require_role(["ADMIN"]))],
 )
 
@@ -99,7 +92,6 @@ _OFFICIAL_CURATED_MODELS: List[Dict[str, str]] = [
 # 1. GET /admin/settings – Đọc cấu hình đầy đủ
 # ==============================================================================
 @router.get("", response_model=schemas.AdminSystemSettings)
-@mock_compat_router.get("", response_model=schemas.AdminSystemSettings)
 def get_admin_settings(db: Session = Depends(get_db)):
     """
     Lấy cấu hình hệ thống hiện tại.
@@ -118,7 +110,6 @@ def get_admin_settings(db: Session = Depends(get_db)):
 # 2. PUT /admin/settings – Cập nhật cấu hình & Hot-Reloading tức thì
 # ==============================================================================
 @router.put("", response_model=schemas.AdminSystemSettings)
-@mock_compat_router.put("", response_model=schemas.AdminSystemSettings)
 def update_admin_settings(
     body: schemas.AdminSystemSettingsUpdate,
     db: Session = Depends(get_db),
@@ -402,7 +393,7 @@ def get_system_health(db: Session = Depends(get_db)):
 # 6. POST /admin/settings/test-playground – Mini Playground Thử Nghiệm Sư Phạm (AC-SET-05)
 # ==============================================================================
 @router.post("/test-playground", response_model=schemas.AdminPlaygroundResponse)
-def test_prompt_playground(
+def run_prompt_playground(
     body: schemas.AdminPlaygroundRequest,
     db: Session = Depends(get_db),
 ):

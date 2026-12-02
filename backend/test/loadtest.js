@@ -12,20 +12,22 @@ export const options = {
 
 export default function () {
   // URL chính xác của API trong backend/routers/chat.py
-  const url = 'http://localhost:8000/chat/orchestrator'; 
-  
-  // Dựa vào schema GeminiRequest, backend yêu cầu 2 trường: session_id và prompt
+  const baseUrl = __ENV.BASE_URL || 'http://localhost:8000';
+  const url = `${baseUrl}/chat/orchestrator`;
+
+  // Dùng prefix guest- theo chuẩn session của /chat/orchestrator (tránh 404)
+  // và gán IP riêng cho từng VU để mô phỏng 20 học sinh khác nhau
   const payload = JSON.stringify({
-    session_id: "loadtest_session_" + __VU, // __VU là ID của user ảo đang chạy k6
-    prompt: "Giải thích cho tôi về định lý pytago",
+    session_id: 'guest-loadtest-vu-' + __VU,
+    prompt: 'Giải thích cho tôi về định lý pytago',
   });
 
   const params = {
     headers: {
       'Content-Type': 'application/json',
-      // Nếu API yêu cầu token, bỏ comment dòng dưới và thêm token thật
-      // 'Authorization': 'Bearer YOUR_TOKEN_HERE', 
+      'X-Forwarded-For': '10.77.0.' + __VU,
     },
+    timeout: '60s',
   };
 
   // Bắn request POST
@@ -37,6 +39,6 @@ export default function () {
     'no server error': (r) => r.status !== 500,
   });
 
-  // Nghỉ 1s giữa mỗi request để mô phỏng giống user thật hơn
-  sleep(1);
+  // Nghỉ 12s giữa mỗi lượt để 20 VUs không vượt ngưỡng rate-limit của 1 key test (<= 10 câu/VU)
+  sleep(12);
 }

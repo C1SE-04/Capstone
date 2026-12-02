@@ -2,6 +2,7 @@ fastapi
 uvicorn
 sqlalchemy
 psycopg2-binary
+asyncpg>=0.30.0
 python-jose[cryptography]
 python-dotenv
 google-generativeai

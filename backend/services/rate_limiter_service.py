@@ -29,7 +29,14 @@ from typing import Dict, Any, Tuple, Optional
 from collections import defaultdict
 import threading
 
-from fastapi import HTTPException, Request
+from fastapi import Depends, HTTPException, Request, Response
+
+try:
+    import dependencies
+    from redis_client import get_redis
+except ImportError:
+    from backend import dependencies  # type: ignore
+    from backend.redis_client import get_redis  # type: ignore
 
 logger = logging.getLogger(__name__)
 
@@ -38,8 +45,31 @@ logger = logging.getLogger(__name__)
 # ==============================================================================
 DEFAULT_STUDENT_RATE_LIMIT = 30       # 30 requests / phút / học sinh
 GLOBAL_GEMINI_RPM_LIMIT = 14          # Tối đa 14 RPM toàn hệ thống (dành 1 RPM an toàn dưới trần 15 RPM)
+PARENT_METRICS_RATE_LIMIT = 60        # 60 requests / phút cho Phụ huynh & Metrics (Task #127)
+PARENT_METRICS_WINDOW_SECONDS = 60    # Cửa sổ trượt 60 giây cho API Metrics
 DEFAULT_WINDOW_SECONDS = 60           # Cửa sổ trượt 60 giây (1 phút)
 DEFAULT_SOCRATIC_COOLDOWN_SECONDS = 5.0 # Tối thiểu 5 giây giữa 2 câu hỏi liên tiếp
+
+# Lua Script 1 round-trip cho Sliding Window Log (giảm 50% độ trễ Upstash & nguyên tử 100%)
+_SLIDING_WINDOW_LUA = """
+redis.call('ZREMRANGEBYSCORE', KEYS[1], 0, tonumber(ARGV[1]))
+local count = tonumber(redis.call('ZCARD', KEYS[1]))
+local limit = tonumber(ARGV[3])
+if count < limit then
+    redis.call('ZADD', KEYS[1], tonumber(ARGV[2]), ARGV[5])
+    redis.call('EXPIRE', KEYS[1], tonumber(ARGV[4]))
+    return {1, limit - (count + 1), 0, count + 1, 0}
+else
+    local oldest = redis.call('ZRANGE', KEYS[1], 0, 0, 'WITHSCORES')
+    local oldest_ms = tonumber(ARGV[2])
+    if oldest and #oldest >= 2 then
+        oldest_ms = tonumber(oldest[2])
+    end
+    local reset_ms = oldest_ms + tonumber(ARGV[6])
+    local retry_after = math.max(1, math.ceil((reset_ms - tonumber(ARGV[2])) / 1000.0))
+    return {0, 0, retry_after, count, math.ceil(reset_ms / 1000.0)}
+end
+"""
 
 
 # ==============================================================================
@@ -181,6 +211,31 @@ class RateLimiterService:
     # 1. THUẬT TOÁN REDIS SLIDING WINDOW LOG
     # --------------------------------------------------------------------------
     @classmethod
+    def _memory_sliding_window_result(
+        cls,
+        key: str,
+        limit: int,
+        window_seconds: int,
+        now_ts: float,
+        fallback_mode: bool = True,
+    ) -> Tuple[bool, Dict[str, Any]]:
+        """Thực thi sliding window trên RAM dùng chung khi Redis offline hoặc vắng mặt."""
+        is_allowed, rem, retry = _fallback_memory_limiter.check_and_add(
+            key=key, limit=limit, window_seconds=window_seconds
+        )
+        info: Dict[str, Any] = {
+            "allowed": is_allowed,
+            "limit": limit,
+            "remaining": rem,
+            "retry_after": retry,
+            "reset_at": int(now_ts + (retry if retry > 0 else window_seconds)),
+            "current_count": limit - rem,
+        }
+        if fallback_mode:
+            info["fallback_mode"] = True
+        return is_allowed, info
+
+    @classmethod
     async def check_sliding_window(
         cls,
         redis_client: Any,
@@ -202,6 +257,11 @@ class RateLimiterService:
             info_dict chứa: {allowed, limit, remaining, retry_after, reset_at, current_count}
         """
         now_ts = time.time()
+        if redis_client is None:
+            return cls._memory_sliding_window_result(
+                key=key, limit=limit, window_seconds=window_seconds, now_ts=now_ts
+            )
+
         now_ms = int(now_ts * 1000)
         window_ms = window_seconds * 1000
         cutoff_ms = now_ms - window_ms
@@ -260,18 +320,100 @@ class RateLimiterService:
             logger.warning(
                 f"[RateLimiter] Lỗi kết nối Redis ({e}), kích hoạt Controlled Fail-Open In-Memory cho key '{key}'"
             )
-            is_allowed, rem, retry = _fallback_memory_limiter.check_and_add(
-                key=key, limit=limit, window_seconds=window_seconds
+            return cls._memory_sliding_window_result(
+                key=key, limit=limit, window_seconds=window_seconds, now_ts=now_ts
             )
-            return is_allowed, {
-                "allowed": is_allowed,
+
+    @classmethod
+    async def check_parent_metrics_limit(
+        cls,
+        redis_client: Any,
+        key: str,
+        limit: int = PARENT_METRICS_RATE_LIMIT,
+        window_seconds: int = PARENT_METRICS_WINDOW_SECONDS,
+    ) -> Tuple[bool, Dict[str, Any]]:
+        """
+        Kiểm tra giới hạn 60 req/phút cho API Phụ huynh/Metrics (Task #127).
+        Dùng kết hợp L1 In-Memory Block short-circuit + Atomic Lua EVAL (1 round-trip trên Upstash)
+        và Controlled Fail-Open về In-Memory RAM khi Redis vắng mặt hoặc lỗi.
+        """
+        now_ts = time.time()
+        block_key = f"block:{key}"
+
+        blocked_ttl = _fallback_memory_limiter.get_lockout(block_key)
+        if blocked_ttl is not None:
+            return False, {
+                "allowed": False,
                 "limit": limit,
-                "remaining": rem,
-                "retry_after": retry,
-                "reset_at": int(now_ts + (retry if retry > 0 else window_seconds)),
-                "current_count": limit - rem,
-                "fallback_mode": True,
+                "remaining": 0,
+                "retry_after": blocked_ttl,
+                "reset_at": int(now_ts + blocked_ttl),
+                "current_count": limit,
+                "l1_short_circuit": True,
             }
+
+        if redis_client is None:
+            is_allowed, info = cls._memory_sliding_window_result(
+                key=key, limit=limit, window_seconds=window_seconds, now_ts=now_ts
+            )
+            if not is_allowed:
+                _fallback_memory_limiter.set_lockout(block_key, info["retry_after"])
+            return is_allowed, info
+
+        now_ms = int(now_ts * 1000)
+        window_ms = window_seconds * 1000
+        cutoff_ms = now_ms - window_ms
+        unique_member = f"{now_ms}:{uuid.uuid4().hex[:6]}"
+
+        try:
+            res = await redis_client.eval(
+                _SLIDING_WINDOW_LUA,
+                1,
+                key,
+                cutoff_ms,
+                now_ms,
+                limit,
+                window_seconds + 5,
+                unique_member,
+                window_ms,
+            )
+            is_allowed = int(res[0]) == 1
+            remaining = int(res[1])
+            retry_after = int(res[2])
+            current_count = int(res[3])
+            lua_reset_at = int(res[4]) if len(res) > 4 else 0
+
+            if is_allowed:
+                return True, {
+                    "allowed": True,
+                    "limit": limit,
+                    "remaining": max(0, remaining),
+                    "retry_after": 0,
+                    "reset_at": int(now_ts + window_seconds),
+                    "current_count": current_count,
+                }
+
+            retry_safe = max(1, retry_after)
+            reset_at = lua_reset_at if lua_reset_at > 0 else int(now_ts + retry_safe)
+            _fallback_memory_limiter.set_lockout(block_key, retry_safe)
+            return False, {
+                "allowed": False,
+                "limit": limit,
+                "remaining": 0,
+                "retry_after": retry_safe,
+                "reset_at": reset_at,
+                "current_count": current_count,
+            }
+        except Exception as e:
+            logger.warning(
+                f"[RateLimiter] Lỗi Redis Lua EVAL ({e}), fallback In-Memory cho key '{key}'"
+            )
+            is_allowed, info = cls._memory_sliding_window_result(
+                key=key, limit=limit, window_seconds=window_seconds, now_ts=now_ts
+            )
+            if not is_allowed:
+                _fallback_memory_limiter.set_lockout(block_key, info["retry_after"])
+            return is_allowed, info
 
     # --------------------------------------------------------------------------
     # 2. GIỚI HẠN TOÀN HỆ THỐNG CHO GEMINI API (GLOBAL SYSTEM LIMIT)
@@ -398,7 +540,7 @@ class RateLimiterService:
     # 4. CHỐNG TẤN CÔNG DÒ MẬT KHẨU ĐA TẦNG (ANTI-BRUTE-FORCE 3 LỚP) - TASK #360
     # --------------------------------------------------------------------------
     MAX_LOGIN_ATTEMPTS = 5             # Tối đa 5 lần thử sai theo (Username + IP)
-    LOGIN_LOCKOUT_SECONDS = 180        # Tạm khóa 3 phút (180s) theo yêu cầu người dùng
+    LOGIN_LOCKOUT_SECONDS = 900        # Tạm khóa 15 phút (900s) theo spec Task T360
     MAX_FAILED_LOGINS_PER_IP = 20      # Tối đa 20 lần thử sai từ 1 IP trên toàn hệ thống
     IP_LOCKOUT_SECONDS = 1800          # Tạm khóa IP 30 phút (1800s)
     MULTI_IP_FAILURE_THRESHOLD = 10    # Ngưỡng phát hiện botnet xoay IP
@@ -637,3 +779,49 @@ class RateLimiterService:
     def reset_in_memory_state(cls) -> None:
         """Xóa sạch cache trong RAM phục vụ viết Unit Test."""
         _fallback_memory_limiter.reset()
+
+
+async def enforce_parent_metrics_rate_limit(
+    response: Response,
+    current_user: dict = Depends(dependencies.get_current_user),
+    redis_client: Any = Depends(get_redis),
+) -> None:
+    """
+    FastAPI dependency giới hạn 60 req/phút cho các API thống kê Phụ huynh/Học sinh (Task #127).
+    Giữ nguyên RBAC: các vai trò khác (như ADMIN) được bỏ qua để router tự kiểm tra và trả 403.
+    """
+    role = (current_user or {}).get("role", "")
+    if role not in ("MONITOR", "PARENT", "STUDENT"):
+        return
+
+    user_id = (current_user or {}).get("id") or "anonymous"
+    key = f"ratelimit:parent_metrics:{user_id}"
+
+    is_allowed, info = await RateLimiterService.check_parent_metrics_limit(
+        redis_client=redis_client,
+        key=key,
+        limit=PARENT_METRICS_RATE_LIMIT,
+        window_seconds=PARENT_METRICS_WINDOW_SECONDS,
+    )
+    headers = RateLimiterService.build_rate_limit_headers(
+        limit=info["limit"],
+        remaining=info["remaining"],
+        retry_after=info["retry_after"],
+        reset_at=info["reset_at"],
+    )
+
+    if not is_allowed:
+        raise RateLimiterService.create_429_exception(
+            reason="PARENT_METRICS_LIMIT",
+            message=(
+                f"Bạn đã gửi quá nhiều yêu cầu xem thống kê (tối đa {info['limit']} lần/phút). "
+                f"Vui lòng thử lại sau {info['retry_after']} giây."
+            ),
+            limit=info["limit"],
+            remaining=0,
+            retry_after=info["retry_after"],
+            reset_at=info["reset_at"],
+        )
+
+    for header_name, header_val in headers.items():
+        response.headers[header_name] = header_val
