@@ -5,7 +5,6 @@ import os
 import pathlib
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from sqlalchemy import create_engine
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import declarative_base, sessionmaker
 
 logger = logging.getLogger(__name__)
@@ -82,27 +81,41 @@ def _build_async_db_config(raw_url: str) -> tuple[str, dict]:
 
 ASYNC_DATABASE_URL, _async_connect_args = _build_async_db_config(RAW_DATABASE_URL)
 
-if importlib.util.find_spec("asyncpg") is not None:
-    async_engine = create_async_engine(
-        ASYNC_DATABASE_URL,
-        pool_size=20,
-        max_overflow=20,
-        pool_timeout=30,
-        pool_pre_ping=True,
-        connect_args=_async_connect_args,
-    )
+if importlib.util.find_spec("asyncpg") is not None and importlib.util.find_spec("greenlet") is not None:
+    try:
+        from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-    AsyncSessionLocal = async_sessionmaker(
-        bind=async_engine,
-        class_=AsyncSession,
-        autocommit=False,
-        autoflush=False,
-        expire_on_commit=False,
-    )
+        async_engine = create_async_engine(
+            ASYNC_DATABASE_URL,
+            pool_size=20,
+            max_overflow=20,
+            pool_timeout=30,
+            pool_pre_ping=True,
+            connect_args=_async_connect_args,
+        )
+
+        AsyncSessionLocal = async_sessionmaker(
+            bind=async_engine,
+            class_=AsyncSession,
+            autocommit=False,
+            autoflush=False,
+            expire_on_commit=False,
+        )
+    except ImportError as exc:
+        logger.warning(
+            "[database] Không thể khởi tạo async_engine (%s); bỏ qua async_engine.",
+            exc,
+        )
+        async_engine = None
+        AsyncSessionLocal = None
 else:
+    missing_pkgs = [
+        pkg for pkg in ("asyncpg", "greenlet") if importlib.util.find_spec(pkg) is None
+    ]
     logger.warning(
-        "[database] Package 'asyncpg' chưa được cài trong môi trường Python hiện tại; "
-        "bỏ qua khởi tạo async_engine (hãy kích hoạt backend/venv hoặc pip install asyncpg)."
+        "[database] Thiếu package %s trong môi trường Python hiện tại; "
+        "bỏ qua khởi tạo async_engine (hãy cài 'pip install sqlalchemy[asyncio] asyncpg').",
+        ", ".join(missing_pkgs),
     )
     async_engine = None
     AsyncSessionLocal = None
@@ -121,7 +134,7 @@ def get_db():
 async def get_async_db():
     if AsyncSessionLocal is None:
         raise RuntimeError(
-            "async_engine chưa khả dụng vì thiếu package 'asyncpg'. Hãy chạy trong backend/venv hoặc cài 'pip install asyncpg'."
+            "async_engine chưa khả dụng vì thiếu package 'asyncpg' hoặc 'greenlet'. Hãy cài 'pip install sqlalchemy[asyncio] asyncpg'."
         )
     async with AsyncSessionLocal() as db:
         yield db
