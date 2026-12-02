@@ -58,15 +58,15 @@ export default function AdminLayout({
   }
 
   return (
-    <div className="flex h-screen max-h-screen overflow-hidden bg-[#F7ECE1] text-[#1C1917]">
+    <div className="flex h-screen max-h-screen overflow-hidden bg-[#F7ECE1] text-[#1C1917] print:block print:h-auto print:max-h-none print:overflow-visible print:bg-white">
       {/* ── 1. Desktop Sidebar (Cố định màn hình lớn) ── */}
-      <div className="hidden lg:block h-full flex-shrink-0">
+      <div className="hidden lg:block h-full flex-shrink-0 print:hidden">
         <AdminSidebar />
       </div>
 
       {/* ── 2. Mobile Sidebar Drawer ── */}
       {isMobileOpen && (
-        <div className="fixed inset-0 z-50 lg:hidden">
+        <div className="fixed inset-0 z-50 lg:hidden print:hidden">
           {/* Backdrop */}
           <div
             onClick={() => setIsMobileOpen(false)}
@@ -81,13 +81,15 @@ export default function AdminLayout({
       )}
 
       {/* ── 3. Main Content Shell ── */}
-      <div className="flex-1 flex flex-col h-full min-w-0 overflow-hidden">
-        {/* Header trên cùng */}
-        <AdminHeader onOpenMobileSidebar={() => setIsMobileOpen(true)} />
+      <div className="flex-1 flex flex-col h-full min-w-0 overflow-hidden print:block print:h-auto print:overflow-visible">
+        {/* Header trên cùng (ẩn khi in PDF) */}
+        <div className="print:hidden">
+          <AdminHeader onOpenMobileSidebar={() => setIsMobileOpen(true)} />
+        </div>
 
         {/* Nội dung trang con cuộn độc lập */}
-        <main className="flex-1 overflow-y-auto bg-[#F7ECE1] p-4 md:p-6 lg:p-8">
-          <div className="max-w-7xl mx-auto w-full">{children}</div>
+        <main className="flex-1 overflow-y-auto bg-[#F7ECE1] p-4 md:p-6 lg:p-8 print:overflow-visible print:h-auto print:p-0 print:bg-white">
+          <div className="max-w-7xl mx-auto w-full print:max-w-none">{children}</div>
         </main>
       </div>
     </div>

@@ -17,6 +17,7 @@ if sys.platform == "win32":
     except Exception:
         pass
 
+import pytest
 from fastapi.testclient import TestClient
 from main import app
 import dependencies
@@ -29,7 +30,12 @@ TEST_USER_ID = "test-upload-user"
 def mock_get_current_user():
     return {"id": TEST_USER_ID, "role": "STUDENT", "grade": 5}
 
-app.dependency_overrides[dependencies.get_current_user] = mock_get_current_user
+
+@pytest.fixture(autouse=True)
+def override_auth_for_upload_tests():
+    app.dependency_overrides[dependencies.get_current_user] = mock_get_current_user
+    yield
+    app.dependency_overrides.pop(dependencies.get_current_user, None)
 
 
 def test_upload_signature_endpoint():
@@ -69,6 +75,19 @@ def test_upload_image_wrong_type():
     )
     assert res.status_code == 415, f"Expected 415, got {res.status_code} — {res.json()}"
     print("[OK] Trả 415 khi upload file không phải ảnh — đúng theo AC US 6.4.")
+
+
+def test_upload_image_gif_rejected():
+    """Test POST /upload/image với file GIF → 415 Unsupported Media Type (D-006: cấm tuyệt đối GIF)."""
+    print("\n--- TEST: POST /upload/image (GIF bị chặn -> 415) ---")
+    import io
+    fake_gif = io.BytesIO(b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;")
+    res = client.post(
+        "/upload/image",
+        files={"file": ("anim.gif", fake_gif, "image/gif")},
+    )
+    assert res.status_code == 415, f"Expected 415 for image/gif, got {res.status_code} — {res.json()}"
+    print("[OK] Trả 415 khi upload image/gif — đúng chính sách chỉ cho phép ảnh tĩnh.")
 
 
 def test_upload_image_too_large():
@@ -126,9 +145,11 @@ def test_gemini_request_has_attachment_url():
 
 
 if __name__ == "__main__":
+    app.dependency_overrides[dependencies.get_current_user] = mock_get_current_user
     test_upload_signature_endpoint()
     test_upload_image_no_file()
     test_upload_image_wrong_type()
+    test_upload_image_gif_rejected()
     test_upload_image_too_large()
     test_attachment_url_in_message_schema()
     test_gemini_request_has_attachment_url()

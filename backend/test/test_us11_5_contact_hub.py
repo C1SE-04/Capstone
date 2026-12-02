@@ -6,7 +6,7 @@ Sprint 11 - US 11.5: Feedback & Contact Hub (Trang Liên Hệ & Đóng Góp Ý K
 Kiểm thử tự động toàn diện:
   1. POST /api/contact/submit: Tiếp nhận biểu mẫu, lưu DB contact_requests
   2. Bắn Webhook tự động tới Discord / Telegram, phân loại tag Dev vs PM
-  3. Inline & Backend Validation: Họ tên, Email, Content (5-500 ký tự)
+  3. Inline & Backend Validation: Họ tên, Email, Content (10-500 ký tự)
   4. POST /api/contact/upload-attachment: Chặn file sai định dạng, chặn file > 5MB
   5. GET & PATCH /api/contact/requests: Quản trị viên duyệt và cập nhật trạng thái
 ========================================================================================
@@ -148,7 +148,7 @@ def test_contact_submit_validation_errors():
     """
     [AC3]: Kiểm tra validation:
     - Để trống họ tên -> 400
-    - Nội dung < 5 ký tự -> 400
+    - Nội dung < 10 ký tự -> 422
     - Nội dung > 500 ký tự -> 400
     - Email sai cú pháp -> 422
     """
@@ -162,13 +162,20 @@ def test_contact_submit_validation_errors():
     assert r1.status_code == 400
     assert "họ và tên" in r1.json()["detail"]
 
-    # 2. Nội dung quá ngắn (< 5 ký tự)
+    # 2. Nội dung quá ngắn (< 10 ký tự)
     r2 = client.post(
         "/api/contact/submit",
         json={"fullName": "Lê Văn C", "email": "test@gmail.com", "category": "OTHER", "message": "Alo"}
     )
-    assert r2.status_code == 400
-    assert "ít nhất 5 ký tự" in r2.json()["detail"]
+    assert r2.status_code == 422
+    assert "ít nhất 10 ký tự" in r2.json()["detail"]
+
+    r2_boundary = client.post(
+        "/api/contact/submit",
+        json={"fullName": "Lê Văn C", "email": "test@gmail.com", "category": "OTHER", "message": "123456789"}
+    )
+    assert r2_boundary.status_code == 422
+    assert "ít nhất 10 ký tự" in r2_boundary.json()["detail"]
 
     # 3. Nội dung vượt quá 500 ký tự (0/500 theo AC3)
     long_message = "A" * 501

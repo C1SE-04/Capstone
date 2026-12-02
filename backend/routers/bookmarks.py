@@ -47,16 +47,30 @@ def _extract_bookmark_dialogue(
     bookmark_created_at: Optional[datetime] = None,
     problem_snapshot: Optional[str] = None,
     attachment_url: Optional[str] = None,
+    preloaded_scores: Optional[list[models.IndependenceScore]] = None,
+    preloaded_msgs: Optional[list[models.Message]] = None,
 ) -> list[schemas.ProblemDialogueMessage]:
     """
     Trích xuất toàn bộ chuỗi đối thoại của riêng bài toán được bookmark:
     Từ câu hỏi / đề bài ban đầu của con -> các bước AI gợi mở Socratic -> con suy luận -> đến khi ra đáp án.
     Tái sử dụng cơ chế phân định ranh giới bài toán theo mốc IndependenceScore (tương tự Dashboard Phụ huynh).
     """
-    all_scores = (
-        db.query(models.IndependenceScore)
-        .filter(models.IndependenceScore.session_id == session_id)
-        .order_by(models.IndependenceScore.created_at.asc(), models.IndependenceScore.id.asc())
+    if preloaded_scores is not None:
+        all_scores = preloaded_scores
+    else:
+        all_scores = (
+            db.query(models.IndependenceScore)
+            .filter(models.IndependenceScore.session_id == session_id)
+            .order_by(models.IndependenceScore.created_at.asc(), models.IndependenceScore.id.asc())
+            .all()
+        )
+
+    all_session_msgs = (
+        preloaded_msgs
+        if preloaded_msgs is not None
+        else db.query(models.Message)
+        .filter(models.Message.session_id == session_id)
+        .order_by(models.Message.created_at.asc())
         .all()
     )
 
@@ -70,19 +84,18 @@ def _extract_bookmark_dialogue(
         # 1. Nếu có problem_snapshot hoặc attachment_url, ưu tiên tìm bài toán có đề bài khớp
         if problem_snapshot or attachment_url:
             for i, score in enumerate(all_scores):
-                e_t = score.created_at + timedelta(seconds=5)
-                p_t = all_scores[i - 1].created_at if i > 0 else None
-                m_q = (
-                    db.query(models.Message)
-                    .filter(
-                        models.Message.session_id == session_id,
-                        models.Message.sender_type == "USER",
-                        models.Message.created_at <= e_t,
-                    )
+                e_t_ep = _to_epoch(score.created_at) + 5
+                p_t_ep = _to_epoch(all_scores[i - 1].created_at) if i > 0 else None
+                first_user_msg = next(
+                    (
+                        m
+                        for m in all_session_msgs
+                        if m.sender_type == "USER"
+                        and _to_epoch(m.created_at) <= e_t_ep
+                        and (p_t_ep is None or _to_epoch(m.created_at) > p_t_ep)
+                    ),
+                    None,
                 )
-                if p_t:
-                    m_q = m_q.filter(models.Message.created_at > p_t)
-                first_user_msg = m_q.order_by(models.Message.created_at.asc()).first()
                 if first_user_msg:
                     if problem_snapshot and first_user_msg.content == problem_snapshot:
                         matched_score = score
@@ -113,21 +126,17 @@ def _extract_bookmark_dialogue(
     elif bookmark_created_at:
         end_time = bookmark_created_at + timedelta(seconds=5)
 
-    msg_query = db.query(models.Message).filter(models.Message.session_id == session_id)
-    if end_time:
-        msg_query = msg_query.filter(models.Message.created_at <= end_time)
-    if prev_time:
-        msg_query = msg_query.filter(models.Message.created_at > prev_time)
-
-    raw_msgs = msg_query.order_by(models.Message.created_at.asc()).all()
+    end_ep = _to_epoch(end_time) if end_time else None
+    prev_ep = _to_epoch(prev_time) if prev_time else None
+    raw_msgs = [
+        m
+        for m in all_session_msgs
+        if (end_ep is None or _to_epoch(m.created_at) <= end_ep)
+        and (prev_ep is None or _to_epoch(m.created_at) > prev_ep)
+    ]
 
     if not raw_msgs:
-        raw_msgs = (
-            db.query(models.Message)
-            .filter(models.Message.session_id == session_id)
-            .order_by(models.Message.created_at.asc())
-            .all()
-        )
+        raw_msgs = all_session_msgs
 
     dialogue: list[schemas.ProblemDialogueMessage] = []
     for m in raw_msgs:
@@ -284,6 +293,8 @@ def _to_bookmark_response(
     db: Session,
     session_title: Optional[str] = None,
     playlist_ids: Optional[list[str]] = None,
+    preloaded_scores: Optional[list[models.IndependenceScore]] = None,
+    preloaded_msgs: Optional[list[models.Message]] = None,
 ) -> schemas.BookmarkResponse:
     """Helper chuyển đổi ProblemBookmark model sang BookmarkResponse thống nhất."""
     if playlist_ids is None:
@@ -300,6 +311,8 @@ def _to_bookmark_response(
         bookmark_created_at=bm.created_at,
         problem_snapshot=bm.problem_snapshot,
         attachment_url=bm.attachment_url,
+        preloaded_scores=preloaded_scores,
+        preloaded_msgs=preloaded_msgs,
     )
 
     return schemas.BookmarkResponse(
@@ -317,6 +330,64 @@ def _to_bookmark_response(
         created_at=bm.created_at,
         dialogue_messages=dialogue_messages,
     )
+
+
+def _batch_build_bookmark_responses(
+    bookmarks: list[models.ProblemBookmark],
+    db: Session,
+) -> list[schemas.BookmarkResponse]:
+    """Batch-load sessions, scores, messages, and playlists to build BookmarkResponse list without N+1 queries."""
+    if not bookmarks:
+        return []
+
+    unique_sids = list({b.session_id for b in bookmarks if b.session_id})
+    sessions = {}
+    scores_by_session = collections.defaultdict(list)
+    msgs_by_session = collections.defaultdict(list)
+    if unique_sids:
+        sessions = {
+            s.id: s for s in db.query(models.Session).filter(models.Session.id.in_(unique_sids)).all()
+        }
+        for sc in (
+            db.query(models.IndependenceScore)
+            .filter(models.IndependenceScore.session_id.in_(unique_sids))
+            .order_by(models.IndependenceScore.created_at.asc(), models.IndependenceScore.id.asc())
+            .all()
+        ):
+            scores_by_session[sc.session_id].append(sc)
+        for msg in (
+            db.query(models.Message)
+            .filter(models.Message.session_id.in_(unique_sids))
+            .order_by(models.Message.created_at.asc())
+            .all()
+        ):
+            msgs_by_session[msg.session_id].append(msg)
+
+    bm_ids = [b.id for b in bookmarks]
+    bm_to_playlists = collections.defaultdict(list)
+    if bm_ids:
+        pl_items = (
+            db.query(
+                models.BookmarkPlaylistItem.bookmark_id,
+                models.BookmarkPlaylistItem.playlist_id,
+            )
+            .filter(models.BookmarkPlaylistItem.bookmark_id.in_(bm_ids))
+            .all()
+        )
+        for b_id, p_id in pl_items:
+            bm_to_playlists[b_id].append(p_id)
+
+    return [
+        _to_bookmark_response(
+            bm,
+            db,
+            session_title=sessions[bm.session_id].title if bm.session_id in sessions else None,
+            playlist_ids=bm_to_playlists.get(bm.id, []),
+            preloaded_scores=scores_by_session[bm.session_id],
+            preloaded_msgs=msgs_by_session[bm.session_id],
+        )
+        for bm in bookmarks
+    ]
 
 
 # ==============================================================================
@@ -539,11 +610,12 @@ def list_bookmarks(
     """
     student_id = current_user["id"]
 
+    playlist_id_str = playlist_id if isinstance(playlist_id, str) else None
     search_str = search if isinstance(search, str) else None
     score_filter_str = score_filter if isinstance(score_filter, str) else "all"
     has_att = has_attachment if isinstance(has_attachment, bool) else None
-    p_num = page if isinstance(page, int) else 1
-    p_size = page_size if isinstance(page_size, int) else 20
+    p_num = page if isinstance(page, int) and not isinstance(page, bool) else 1
+    p_size = page_size if isinstance(page_size, int) and not isinstance(page_size, bool) else 20
 
     query = (
         db.query(models.ProblemBookmark)
@@ -551,11 +623,11 @@ def list_bookmarks(
     )
 
     # Lọc theo Playlist ID nếu có
-    if playlist_id:
+    if playlist_id_str:
         pl = (
             db.query(models.BookmarkPlaylist)
             .filter(
-                models.BookmarkPlaylist.id == playlist_id,
+                models.BookmarkPlaylist.id == playlist_id_str,
                 models.BookmarkPlaylist.student_id == student_id,
             )
             .first()
@@ -565,7 +637,7 @@ def list_bookmarks(
         query = query.join(
             models.BookmarkPlaylistItem,
             models.BookmarkPlaylistItem.bookmark_id == models.ProblemBookmark.id,
-        ).filter(models.BookmarkPlaylistItem.playlist_id == playlist_id)
+        ).filter(models.BookmarkPlaylistItem.playlist_id == playlist_id_str)
 
     # Lọc tìm kiếm từ khóa
     if search_str and search_str.strip():
@@ -602,39 +674,7 @@ def list_bookmarks(
         .all()
     )
 
-    # Lấy session title cho từng bookmark
-    session_ids = [b.session_id for b in bookmarks]
-    sessions = {
-        s.id: s for s in db.query(models.Session).filter(models.Session.id.in_(session_ids)).all()
-    }
-
-    # Batch query danh sách playlist_ids của tất cả bookmarks để tránh N+1
-    bm_ids = [b.id for b in bookmarks]
-    bm_to_playlists = collections.defaultdict(list)
-    if bm_ids:
-        pl_items = (
-            db.query(
-                models.BookmarkPlaylistItem.bookmark_id,
-                models.BookmarkPlaylistItem.playlist_id,
-            )
-            .filter(models.BookmarkPlaylistItem.bookmark_id.in_(bm_ids))
-            .all()
-        )
-        for b_id, p_id in pl_items:
-            bm_to_playlists[b_id].append(p_id)
-
-    result = []
-    for bm in bookmarks:
-        sess = sessions.get(bm.session_id)
-        result.append(
-            _to_bookmark_response(
-                bm,
-                db,
-                session_title=sess.title if sess else None,
-                playlist_ids=bm_to_playlists.get(bm.id, []),
-            )
-        )
-    return result
+    return _batch_build_bookmark_responses(bookmarks, db)
 
 
 # ==============================================================================
@@ -826,36 +866,7 @@ def get_playlist_detail(
         .all()
     )
 
-    session_ids = [b.session_id for b in items_query]
-    sessions = {
-        s.id: s for s in db.query(models.Session).filter(models.Session.id.in_(session_ids)).all()
-    }
-
-    bm_ids = [b.id for b in items_query]
-    bm_to_playlists = collections.defaultdict(list)
-    if bm_ids:
-        pl_items = (
-            db.query(
-                models.BookmarkPlaylistItem.bookmark_id,
-                models.BookmarkPlaylistItem.playlist_id,
-            )
-            .filter(models.BookmarkPlaylistItem.bookmark_id.in_(bm_ids))
-            .all()
-        )
-        for b_id, p_id in pl_items:
-            bm_to_playlists[b_id].append(p_id)
-
-    bookmark_responses = []
-    for bm in items_query:
-        sess = sessions.get(bm.session_id)
-        bookmark_responses.append(
-            _to_bookmark_response(
-                bm,
-                db,
-                session_title=sess.title if sess else None,
-                playlist_ids=bm_to_playlists.get(bm.id, []),
-            )
-        )
+    bookmark_responses = _batch_build_bookmark_responses(items_query, db)
 
     return schemas.PlaylistDetailResponse(
         id=pl.id,

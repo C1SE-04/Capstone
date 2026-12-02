@@ -38,10 +38,10 @@ def _validate_username(username: str) -> str:
     """
     import re
     username = username.strip().lower()
-    if len(username) < 3 or len(username) > 30:
+    if len(username) < 3 or len(username) > 20:
         raise HTTPException(
             status_code=422,
-            detail="Tên tài khoản phải từ 3 đến 30 ký tự."
+            detail="Tên tài khoản phải từ 3 đến 20 ký tự."
         )
     if not re.match(r"^[a-z0-9_]+$", username):
         raise HTTPException(
@@ -815,7 +815,7 @@ def request_forgot_password_otp(
 # US 11.2: Các hàm tiện ích cho Forgot Password & Mask Email
 # ────────────────────────────────────────────────────────────────────────────
 
-OTP_LOCKOUT_SECONDS = 90              # Khóa tạm 1 phút 30 giây (90s) sau 5 lần nhập sai OTP theo yêu cầu người dùng
+OTP_LOCKOUT_SECONDS = 900             # Khóa tạm 15 phút (900s) sau 5 lần nhập sai OTP (US 9.2 / 11.2)
 STUDENT_NOTIF_COOLDOWN_SECONDS = 60  # Cooldown 60s khi gửi thông báo tới phụ huynh
 
 
@@ -953,7 +953,7 @@ async def forgot_password_verify_otp(
         await _set_otp_lockout(normalized_email)
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Mã OTP đã bị khóa do nhập sai quá {OTP_MAX_ATTEMPTS} lần. Tài khoản bị tạm khóa 1 phút 30 giây."
+            detail=f"Mã OTP đã bị khóa do nhập sai quá {OTP_MAX_ATTEMPTS} lần. Tài khoản bị tạm khóa {_format_lockout_duration(OTP_LOCKOUT_SECONDS)}."
         )
 
     # 4. Xác thực mã OTP
@@ -967,7 +967,7 @@ async def forgot_password_verify_otp(
             await _set_otp_lockout(normalized_email)
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Mã OTP đã bị khóa do nhập sai quá {OTP_MAX_ATTEMPTS} lần. Tài khoản bị tạm khóa 1 phút 30 giây."
+                detail=f"Mã OTP đã bị khóa do nhập sai quá {OTP_MAX_ATTEMPTS} lần. Tài khoản bị tạm khóa {_format_lockout_duration(OTP_LOCKOUT_SECONDS)}."
             )
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -1069,7 +1069,7 @@ async def forgot_password_verify_and_reset(
         await _set_otp_lockout(normalized_email)
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Mã OTP đã bị khóa do nhập sai quá {OTP_MAX_ATTEMPTS} lần. Tài khoản bị tạm khóa 1 phút 30 giây."
+            detail=f"Mã OTP đã bị khóa do nhập sai quá {OTP_MAX_ATTEMPTS} lần. Tài khoản bị tạm khóa {_format_lockout_duration(OTP_LOCKOUT_SECONDS)}."
         )
 
     # 8. Xác thực mã OTP
@@ -1083,7 +1083,7 @@ async def forgot_password_verify_and_reset(
             await _set_otp_lockout(normalized_email)
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Mã OTP đã bị khóa do nhập sai quá {OTP_MAX_ATTEMPTS} lần. Tài khoản bị tạm khóa 1 phút 30 giây."
+                detail=f"Mã OTP đã bị khóa do nhập sai quá {OTP_MAX_ATTEMPTS} lần. Tài khoản bị tạm khóa {_format_lockout_duration(OTP_LOCKOUT_SECONDS)}."
             )
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,

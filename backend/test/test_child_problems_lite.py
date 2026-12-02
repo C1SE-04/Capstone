@@ -1,4 +1,4 @@
-﻿# Lightweight test: kiểm tra trực tiếp schema, model, và bảng DB — không import main.py
+# Lightweight test: kiểm tra trực tiếp schema, model, và bảng DB — không import main.py
 # Tránh dependency lên cloudinary/PIL chưa cài
 
 import sys, os
@@ -9,12 +9,14 @@ load_dotenv()
 
 import uuid
 from datetime import datetime, timezone
+import pytest
 from sqlalchemy import text
 from database import engine, SessionLocal
 import models
 
 passed = 0
 failed = 0
+session_id = None
 
 def run(name, fn):
     global passed, failed
@@ -100,8 +102,13 @@ def seed():
 
 # ─── Tests ───────────────────────────────────────────────────────────────────
 
-cleanup()
-session_id = seed()
+@pytest.fixture(scope="module", autouse=True)
+def setup_and_teardown_module():
+    global session_id
+    cleanup()
+    session_id = seed()
+    yield
+    cleanup()
 
 def test_independence_score_linked_to_session():
     """IndependenceScore đã ghi đúng session_id và student_id."""
@@ -184,23 +191,23 @@ def test_bookmark_model_create():
         db.close()
 
 def test_bookmark_unique_constraint():
-    """Thêm bookmark trùng (student_id + session_id) phải báo lỗi UNIQUE violation."""
+    """US 8.2: Cho phép lưu nhiều bài toán khác nhau trong cùng (student_id + session_id), đồng thời vẫn chặn trùng primary key id."""
     db = SessionLocal()
     try:
         bm2 = models.ProblemBookmark(
             id=uuid.uuid4().hex,
             student_id=SID,
             session_id=session_id,
-            problem_snapshot="Duplicate"
+            problem_snapshot="Bài toán thứ 2 trong cùng session",
         )
         db.add(bm2)
-        try:
-            db.commit()
-            assert False, "Phải raise IntegrityError do UNIQUE constraint"
-        except Exception as e:
-            db.rollback()
-            assert "unique" in str(e).lower() or "duplicate" in str(e).lower(), f"Lỗi không đúng: {e}"
-            print(f"  UNIQUE constraint hoạt động đúng: {type(e).__name__}")
+        db.commit()
+        count = db.query(models.ProblemBookmark).filter(
+            models.ProblemBookmark.student_id == SID,
+            models.ProblemBookmark.session_id == session_id,
+        ).count()
+        assert count >= 2, f"Phải lưu được nhiều bài trong cùng session, thực tế: {count}"
+        print(f"  Multi-bookmark same session OK: count={count}")
     finally:
         db.close()
 
@@ -219,27 +226,34 @@ def test_bookmark_table_columns():
     print(f"  Columns OK: {cols}")
 
 def test_bookmark_unique_index_exists():
-    """UNIQUE index ix_bookmarks_student_session tồn tại."""
+    """Composite index ix_bookmarks_student_session (student_id, session_id) tồn tại (non-unique theo US 8.2)."""
     with engine.connect() as conn:
         result = conn.execute(text("""
             SELECT indexname, indexdef FROM pg_indexes
             WHERE tablename='problem_bookmarks' AND indexname='ix_bookmarks_student_session';
         """))
         row = result.fetchone()
-    assert row is not None, "UNIQUE index không tồn tại!"
-    assert "UNIQUE" in row[1].upper()
-    print(f"  UNIQUE index: {row[0]}")
+    assert row is not None, "Index ix_bookmarks_student_session không tồn tại!"
+    indexdef = row[1].lower()
+    assert "student_id" in indexdef and "session_id" in indexdef, f"Index thiếu cột: {row[1]}"
+    print(f"  Composite index OK: {row[0]} -> {row[1]}")
 
-run("IndependenceScore ghi đúng DB", test_independence_score_linked_to_session)
-run("Attachment URL query đúng", test_attachment_url_query)
-run("Chat summary build đúng", test_chat_summary_build)
-run("ParentStudentLink tồn tại", test_parent_link_exists)
-run("Tạo ProblemBookmark thành công", test_bookmark_model_create)
-run("UNIQUE constraint Bookmark hoạt động", test_bookmark_unique_constraint)
-run("Columns problem_bookmarks đủ", test_bookmark_table_columns)
-run("UNIQUE index tồn tại", test_bookmark_unique_index_exists)
+if __name__ == "__main__":
+    cleanup()
+    session_id = seed()
+    try:
+        run("IndependenceScore ghi đúng DB", test_independence_score_linked_to_session)
+        run("Attachment URL query đúng", test_attachment_url_query)
+        run("Chat summary build đúng", test_chat_summary_build)
+        run("ParentStudentLink tồn tại", test_parent_link_exists)
+        run("Tạo ProblemBookmark thành công", test_bookmark_model_create)
+        run("Multi-bookmark same session hoạt động", test_bookmark_unique_constraint)
+        run("Columns problem_bookmarks đủ", test_bookmark_table_columns)
+        run("Composite index tồn tại", test_bookmark_unique_index_exists)
+    finally:
+        cleanup()
 
-cleanup()
-
-print(f"\n{'='*50}")
-print(f"Results: {passed} PASSED, {failed} FAILED out of {passed+failed} tests")
+    print(f"\n{'='*50}")
+    print(f"Results: {passed} PASSED, {failed} FAILED out of {passed+failed} tests")
+    if failed > 0:
+        sys.exit(1)

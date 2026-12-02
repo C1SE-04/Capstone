@@ -9,7 +9,7 @@ import auth
 
 load_dotenv()
 
-SECRET_KEY = os.getenv("SECRET_KEY", getattr(auth, "SECRET_KEY", "06KARAOKE-10-OTOKE"))
+SECRET_KEY = os.getenv("SECRET_KEY", "").strip() or auth.SECRET_KEY
 ALGORITHM = getattr(auth, "ALGORITHM", os.getenv("ALGORITHM", "HS256"))
 
 

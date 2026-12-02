@@ -9,7 +9,17 @@ client = TestClient(app)
 def mock_get_current_user():
     return {"id": "test-student-id", "role": "STUDENT", "grade": 5}
 
-app.dependency_overrides[dependencies.get_current_user] = mock_get_current_user
+
+@pytest.fixture(autouse=True)
+def override_auth_user():
+    prev = app.dependency_overrides.get(dependencies.get_current_user)
+    app.dependency_overrides[dependencies.get_current_user] = mock_get_current_user
+    yield
+    if prev is not None:
+        app.dependency_overrides[dependencies.get_current_user] = prev
+    else:
+        app.dependency_overrides.pop(dependencies.get_current_user, None)
+
 
 def test_weekly_metrics():
     response = client.get("/metrics/study-time?student_id=test-student-id&mode=weekly")

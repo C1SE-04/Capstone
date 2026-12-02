@@ -452,7 +452,9 @@ BADGE_CATALOG = {
 class StudentBadge(Base):
     """
     US 7.4 (Task T7.9):
-    Lưu các huy hiệu học sinh đã mở khóa.
+    Lưu các huy hiệu học sinh đã mở khóa tự động theo thành tích DB (streak, số bài, điểm tự lực),
+    phục vụ API `/badges/check` và `/badges/{student_id}` trong `routers/insights.py`.
+    (Phân biệt với bảng `user_unlocked_badges` của US 9.2 dùng cho đồng bộ UI modal `/api/user/badges`).
     - badge_key: Khóa định danh huy hiệu (VD: "streak_7", "problems_50")
     - Mỗi học sinh chỉ nhận mỗi huy hiệu 1 lần (unique constraint).
     """

@@ -11,6 +11,7 @@
  */
 
 import { useState, useRef, useEffect } from "react";
+import { createPortal } from "react-dom";
 import { X, Link2, CheckCircle2 } from "lucide-react";
 import { useSession } from "next-auth/react";
 
@@ -33,6 +34,11 @@ export default function LinkStudentModal({
   const [linkedName, setLinkedName] = useState("");
   const inputRefs = useRef<(HTMLInputElement | null)[]>([]);
   const { data: session } = useSession();
+  const [mounted, setMounted] = useState(false);
+
+  useEffect(() => {
+    setMounted(true);
+  }, []);
 
   // Reset state mỗi lần modal mở
   useEffect(() => {
@@ -46,7 +52,7 @@ export default function LinkStudentModal({
     }
   }, [isOpen]);
 
-  if (!isOpen) return null;
+  if (!isOpen || !mounted) return null;
 
   const pairingCode = digits.join("");
   const isComplete = pairingCode.length === 6;
@@ -109,7 +115,7 @@ export default function LinkStudentModal({
       }
 
       const data = await res.json();
-      const studentName = data.nickname || data.email?.split("@")?.[0] || "Học sinh";
+      const studentName = data.nickname || data.username || data.email?.split("@")?.[0] || "Học sinh";
 
       /*
       // --- MOCK FALLBACK (chỉ dùng khi chưa có BE) ---
@@ -134,14 +140,14 @@ export default function LinkStudentModal({
     }
   };
 
-  return (
+  return createPortal(
     <div
       className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="bg-white rounded-3xl shadow-2xl p-8 w-full max-w-sm animate-in zoom-in-95 duration-200 border border-[#F1CCA6] relative">
+      <div className="bg-white rounded-3xl shadow-2xl p-6 sm:p-8 w-full max-w-sm animate-in zoom-in-95 duration-200 border border-[#F1CCA6] relative">
         {/* Nút đóng */}
         <button
           onClick={onClose}
@@ -174,16 +180,16 @@ export default function LinkStudentModal({
               <h3 className="text-xl font-bold text-[#8C4905]">Thêm học sinh</h3>
             </div>
             <p className="text-sm text-[#C1762A] mb-6 leading-relaxed">
-              Nhập mã liên kết 6 ký tự từ trang{" "}
+              Nhập mã liên kết 6 ký tự (gồm chữ và số) từ trang{" "}
               <span className="font-bold text-[#8C4905]">Cài đặt</span> trên thiết bị của con bạn.
             </p>
 
             <form onSubmit={handleSubmit}>
-              {/* 6 ô nhập số */}
+              {/* 6 ô nhập mã */}
               <label className="block text-sm font-bold text-[#8C4905] mb-3 text-center">
                 Mã liên kết
               </label>
-              <div className="flex gap-2 justify-center mb-2">
+              <div className="flex gap-1.5 sm:gap-2 justify-center mb-2">
                 {digits.map((digit, index) => (
                   <input
                     key={index}
@@ -195,8 +201,8 @@ export default function LinkStudentModal({
                     onKeyDown={(e) => handleKeyDown(index, e)}
                     onPaste={handlePaste}
                     disabled={isLoading}
-                    className="w-11 h-14 text-center text-2xl font-black text-[#C1762A] bg-[#F7ECE1] border-2 border-transparent rounded-xl focus:outline-none focus:border-[#C1762A] focus:bg-white transition-all disabled:opacity-60 caret-transparent"
-                    aria-label={`Chữ số ${index + 1}`}
+                    className="w-10 h-12 sm:w-11 sm:h-14 text-center text-xl sm:text-2xl font-black text-[#C1762A] bg-[#F7ECE1] border-2 border-transparent rounded-xl focus:outline-none focus:border-[#C1762A] focus:bg-white transition-all disabled:opacity-60 caret-transparent"
+                    aria-label={`Ký tự ${index + 1}`}
                     id={`link-digit-${index}`}
                   />
                 ))}
@@ -244,6 +250,7 @@ export default function LinkStudentModal({
           </>
         )}
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

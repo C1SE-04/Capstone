@@ -312,6 +312,10 @@ export async function migrateLocalStorageBadgesToDB(
   return { success: false, migrated: [], count: 0 };
 }
 
+const pendingBadgeInits = new Map<string, Promise<BadgeItem[]>>();
+const lastBadgeInitAt = new Map<string, number>();
+const BADGE_SYNC_TTL_MS = 60_000;
+
 /**
  * [Task T9.8] Hàm tổng hợp khởi tạo session:
  * 1. Tự động chạy migrate badge cũ (nếu có)
@@ -320,7 +324,8 @@ export async function migrateLocalStorageBadgesToDB(
  * 4. Trả về danh sách huy hiệu chuẩn để hiển thị giao diện
  */
 export async function initBadgeSession(
-  userId?: string | null
+  userId?: string | null,
+  force = false
 ): Promise<BadgeItem[]> {
   const safeId = userId || "student_guest";
 
@@ -328,15 +333,43 @@ export async function initBadgeSession(
     return getMergedBadges(safeId);
   }
 
-  if (safeId !== "student_guest") {
-    // 1. Chạy migration các badge cũ từ localStorage
-    await migrateLocalStorageBadgesToDB(safeId);
-
-    // 2. Tải danh sách từ DB và cập nhật local cache (celebrated: true)
-    await syncBadgesFromDB(safeId);
+  if (safeId === "student_guest") {
+    return getMergedBadges(safeId);
   }
 
-  return getMergedBadges(safeId);
+  const now = Date.now();
+  const lastAt = lastBadgeInitAt.get(safeId) || 0;
+  if (!force && now - lastAt < BADGE_SYNC_TTL_MS) {
+    return getMergedBadges(safeId);
+  }
+
+  const existingPromise = pendingBadgeInits.get(safeId);
+  if (existingPromise) {
+    return existingPromise;
+  }
+
+  const runPromise = (async () => {
+    try {
+      const alreadyMigrated =
+        localStorage.getItem(`${BADGE_MIGRATED_PREFIX}${safeId}`) === "true";
+      const hasGuestBadges =
+        Object.keys(getStoredBadges("student_guest")).length > 0;
+      if (!alreadyMigrated || hasGuestBadges) {
+        // 1. Chạy migration các badge cũ từ localStorage
+        await migrateLocalStorageBadgesToDB(safeId);
+      }
+
+      // 2. Tải danh sách từ DB và cập nhật local cache (celebrated: true)
+      await syncBadgesFromDB(safeId);
+      lastBadgeInitAt.set(safeId, Date.now());
+    } finally {
+      pendingBadgeInits.delete(safeId);
+    }
+    return getMergedBadges(safeId);
+  })();
+
+  pendingBadgeInits.set(safeId, runPromise);
+  return runPromise;
 }
 
 /**

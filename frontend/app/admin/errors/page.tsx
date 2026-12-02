@@ -321,18 +321,45 @@ function AdminErrorsPageInner() {
     return () => clearTimeout(handler);
   }, [searchQuery]);
 
-  // Fetch API thật 100%: GET /admin/errors (AC 9.5.2 & AC 9.5.3)
+  // Fetch API thật 100%: GET /admin/errors (AC 9.5.2 & AC 9.5.3, dùng compact=true cho bảng để giảm payload)
   const fetchErrors = useCallback(
     async (pageToLoad = currentPage, isSilent = false) => {
+      const token = (session as { access_token?: string })?.access_token || "";
+      if (!token) return;
+
+      const isDefaultFirstPage =
+        pageToLoad === 1 &&
+        !debouncedSearch.trim() &&
+        severityFilter === "ALL" &&
+        errorTypeFilter === "ALL" &&
+        statusFilter === "ALL";
+
+      if (isDefaultFirstPage && !isSilent && typeof window !== "undefined") {
+        try {
+          const cached = sessionStorage.getItem("sk_admin_errors_p1");
+          if (cached) {
+            const parsed = JSON.parse(cached);
+            if (Array.isArray(parsed.items)) {
+              setErrorsList(parsed.items);
+              setTotalItems(parsed.total || 0);
+              setTotalPages(parsed.total_pages || 1);
+              setIsLoading(false);
+            }
+          }
+        } catch {
+          // Bỏ qua lỗi cache
+        }
+      }
+
       if (!isSilent) setIsRefreshing(true);
       try {
         const backendUrl =
           process.env.NEXT_PUBLIC_BACKEND_URL || "http://127.0.0.1:8000";
-        const token = (session as { access_token?: string })?.access_token || "";
 
         const params = new URLSearchParams();
         params.append("page", pageToLoad.toString());
         params.append("limit", pageSize.toString());
+        params.append("compact", "true");
 
         if (debouncedSearch.trim()) {
           params.append("search", debouncedSearch.trim());
@@ -361,6 +388,13 @@ function AdminErrorsPageInner() {
             setTotalPages(data.total_pages || 1);
             setCurrentPage(data.page || 1);
             setConnectionError(null);
+            if (isDefaultFirstPage && typeof window !== "undefined") {
+              try {
+                sessionStorage.setItem("sk_admin_errors_p1", JSON.stringify(data));
+              } catch {
+                // Bỏ qua
+              }
+            }
             return;
           }
         }
@@ -483,10 +517,29 @@ function AdminErrorsPageInner() {
     };
   }, [targetErrorId, session]);
 
-  const handleOpenDrawer = (item: SystemErrorItem) => {
+  const handleOpenDrawer = async (item: SystemErrorItem) => {
     setSelectedError(item);
     setIsDrawerOpen(true);
     markErrorAsRead(item.id);
+
+    // Nếu bảng dùng chế độ compact=true, lazy-fetch chi tiết full stack_trace/payload khi mở Drawer
+    if (!item.stack_trace && !item.request_payload && !item.ai_diagnosis && !item.id.startsWith("demo_")) {
+      try {
+        const backendUrl =
+          process.env.NEXT_PUBLIC_BACKEND_URL || "http://127.0.0.1:8000";
+        const token = (session as { access_token?: string })?.access_token || "";
+        if (!token) return;
+        const res = await fetch(`${backendUrl}/admin/errors/${item.id}`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (res.ok) {
+          const detailItem: SystemErrorItem = await res.json();
+          setSelectedError(detailItem);
+        }
+      } catch {
+        // Giữ nguyên thông tin hiện tại nếu fetch chi tiết lỗi
+      }
+    }
   };
 
   const handleCloseDrawer = () => {

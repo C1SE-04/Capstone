@@ -8,7 +8,7 @@ Test suite covers:
   - T10.3.2: Endpoint 3: list_available_models() (List Google Gemini models with fallback)
   - T10.3.2: Endpoint 4: test_gemini_api_key() (Test Ping without saving key)
   - T10.3.2: Endpoint 5: get_system_health() (Real healthcheck of DB, Redis, Gemini, SMTP)
-  - T10.3.2: Endpoint 6: test_prompt_playground() (Socratic prompt execution & token count)
+  - T10.3.2: Endpoint 6: run_prompt_playground() (Socratic prompt execution & token count)
   - T10.3.2: Endpoint 7: get_audit_history() (Audit trail query)
   - T10.3.2: Endpoint 8: rollback_setting_version() (1-Click rollback)
 """
@@ -31,7 +31,7 @@ from routers.admin_settings import (
     list_available_models,
     test_gemini_api_key,
     get_system_health,
-    test_prompt_playground,
+    run_prompt_playground,
     get_audit_history,
     rollback_setting_version,
 )
@@ -192,7 +192,7 @@ class TestUS10_3_AdminSettingsRouter(unittest.TestCase):
             temperature=0.3,
             socratic_strictness="BALANCED",
         )
-        res = test_prompt_playground(body=req, db=self.db)
+        res = run_prompt_playground(body=req, db=self.db)
         self.assertIn("trừ cả hai vế", res.response_text)
         self.assertEqual(res.prompt_tokens, 20)
         self.assertEqual(res.completion_tokens, 15)

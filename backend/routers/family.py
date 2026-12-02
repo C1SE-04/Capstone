@@ -10,6 +10,7 @@ from models import User, ParentStudentLink
 import schemas
 from dependencies import get_current_user
 from redis_client import get_redis
+from services.rate_limiter_service import enforce_parent_metrics_rate_limit
 import redis.asyncio as aioredis
 
 router = APIRouter(
@@ -135,7 +136,8 @@ async def link_student_to_parent(
     
     return {
         "student_id": student.id,
-        "email": student.email,
+        "email": student.email or student.username or "",
+        "username": student.username,
         "nickname": new_link.student_nickname,
         "created_at": new_link.created_at
     }
@@ -159,7 +161,8 @@ def get_linked_students(
     for link, student in links:
         results.append({
             "student_id": student.id,
-            "email": student.email,
+            "email": student.email or student.username or "",
+            "username": student.username,
             "nickname": link.student_nickname,
             "created_at": link.created_at
         })
@@ -193,7 +196,8 @@ def update_student_nickname(
     
     return {
         "student_id": student.id,
-        "email": student.email,
+        "email": student.email or student.username or "",
+        "username": student.username,
         "nickname": link.student_nickname,
         "created_at": link.created_at
     }
@@ -252,6 +256,7 @@ def get_student_metrics(
     ),
     current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_db),
+    _rate_limit: None = Depends(enforce_parent_metrics_rate_limit),
 ):
     """
     Phụ huynh lấy metrics tổng hợp của học sinh theo tuần.

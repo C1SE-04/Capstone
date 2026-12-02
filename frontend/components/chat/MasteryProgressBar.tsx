@@ -41,8 +41,24 @@ export function MasteryProgressBar({ className }: MasteryProgressBarProps) {
   const [recentGain, setRecentGain] = useState<{ score: number; text: string } | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
 
-  // Fetch dữ liệu tổng hợp ban đầu từ API
+  // Fetch dữ liệu tổng hợp ban đầu từ API (hiển thị tức thì từ sessionStorage nếu có)
   const fetchSummary = useCallback(async () => {
+    if (typeof window !== "undefined") {
+      try {
+        const cached = sessionStorage.getItem("sk_mastery_summary");
+        if (cached) {
+          const parsed = JSON.parse(cached);
+          if (typeof parsed.average_score === "number") setAverageScore(Math.round(parsed.average_score));
+          if (typeof parsed.total_completed === "number") setTotalCompleted(parsed.total_completed);
+          if (parsed.evaluation_level) setEvaluationLevel(parsed.evaluation_level);
+          if (parsed.latest_score !== undefined) setLatestScore(parsed.latest_score);
+          setIsLoading(false);
+        }
+      } catch {
+        // Bỏ qua lỗi cache
+      }
+    }
+
     try {
       const res = await fetch("/api/independence/summary");
       if (res.ok) {
@@ -51,6 +67,11 @@ export function MasteryProgressBar({ className }: MasteryProgressBarProps) {
         setTotalCompleted(typeof data.total_completed === "number" ? data.total_completed : 0);
         if (data.evaluation_level) setEvaluationLevel(data.evaluation_level);
         if (data.latest_score !== undefined) setLatestScore(data.latest_score);
+        try {
+          sessionStorage.setItem("sk_mastery_summary", JSON.stringify(data));
+        } catch {
+          // Bỏ qua
+        }
       }
     } catch (err) {
       console.warn("[MasteryProgressBar] Lỗi tải điểm tự lực:", err);

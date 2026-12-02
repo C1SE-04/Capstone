@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 import models, schemas, dependencies
 from database import get_db
@@ -46,6 +46,7 @@ def create_session(
 
 @router.get("/sessions", response_model=list[schemas.SessionResponse])
 def get_user_sessions(
+    include_messages: bool = Query(True, description="False để chỉ tải danh sách phòng chat (lazy-load tin nhắn khi mở từng phòng)"),
     current_user: dict = Depends(dependencies.get_current_user),
     db: Session = Depends(get_db)
 ):
@@ -58,6 +59,26 @@ def get_user_sessions(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Tài khoản Quản trị viên không có phiên chat học sinh."
         )
+
+    if not include_messages:
+        # Không truy cập quan hệ .messages trên ORM để tránh kích hoạt N+1 lazy-load
+        sessions = (
+            db.query(models.Session)
+            .filter(models.Session.user_id == current_user["id"])
+            .order_by(models.Session.updated_at.desc())
+            .all()
+        )
+        return [
+            schemas.SessionResponse(
+                id=s.id,
+                user_id=s.user_id,
+                title=s.title,
+                created_at=s.created_at,
+                updated_at=s.updated_at,
+                messages=[],
+            )
+            for s in sessions
+        ]
 
     from sqlalchemy.orm import joinedload
     sessions = db.query(models.Session).options(

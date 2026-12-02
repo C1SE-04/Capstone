@@ -15,6 +15,7 @@ Tương thích đa hạ tầng Redis:
 
 import os
 import json
+import time
 import uuid
 from datetime import datetime, timezone
 from typing import Optional, Dict, Any, List
@@ -32,6 +33,11 @@ CACHE_KEY = "socratic_system_settings_cache"
 
 # TTL thời gian sống của cache: 300 giây (5 phút)
 CACHE_TTL_SECONDS = 300
+
+# L1 in-memory cache ngắn (15s) tránh tốn RTT Upstash Redis (260ms+) lặp lại giữa các request liên tiếp
+_L1_CACHE_TTL_SECONDS = 15.0
+_l1_config_cache: Optional[Dict[str, Any]] = None
+_l1_config_expiry: float = 0.0
 
 # Giá trị cấu hình mặc định (phục vụ khởi tạo khi DB chưa có row 'current')
 DEFAULT_SYSTEM_SETTINGS: Dict[str, Any] = {
@@ -132,7 +138,12 @@ def _get_sync_redis():
 
 
 def _read_from_cache() -> Optional[Dict[str, Any]]:
-    """Đọc dữ liệu cấu hình từ Redis Cache. Trả về None nếu cache miss hoặc lỗi."""
+    """Đọc dữ liệu cấu hình từ L1 Memory Cache -> Redis Cache. Trả về None nếu cache miss hoặc lỗi."""
+    global _l1_config_cache, _l1_config_expiry
+    now = time.monotonic()
+    if _l1_config_cache is not None and now < _l1_config_expiry:
+        return dict(_l1_config_cache)
+
     client = _get_sync_redis()
     if client is None:
         return None
@@ -147,10 +158,11 @@ def _read_from_cache() -> Optional[Dict[str, Any]]:
         if raw:
             if push_cache_event is not None:
                 push_cache_event(hit=True)
-            if isinstance(raw, str):
-                return json.loads(raw)
-            elif isinstance(raw, dict):
-                return raw
+            parsed = json.loads(raw) if isinstance(raw, str) else (raw if isinstance(raw, dict) else None)
+            if isinstance(parsed, dict):
+                _l1_config_cache = parsed
+                _l1_config_expiry = time.monotonic() + _L1_CACHE_TTL_SECONDS
+                return dict(parsed)
         if push_cache_event is not None:
             push_cache_event(hit=False)
     except Exception as err:
@@ -162,7 +174,11 @@ def _read_from_cache() -> Optional[Dict[str, Any]]:
 
 
 def _write_to_cache(data: Dict[str, Any]) -> None:
-    """Ghi dữ liệu cấu hình vào Redis Cache với TTL = 300s."""
+    """Ghi dữ liệu cấu hình vào L1 Memory Cache và Redis Cache với TTL = 300s."""
+    global _l1_config_cache, _l1_config_expiry
+    _l1_config_cache = dict(data)
+    _l1_config_expiry = time.monotonic() + _L1_CACHE_TTL_SECONDS
+
     client = _get_sync_redis()
     if client is None:
         return
@@ -175,7 +191,11 @@ def _write_to_cache(data: Dict[str, Any]) -> None:
 
 
 def _invalidate_cache() -> None:
-    """Xóa khóa cấu hình trên Redis Cache để kích hoạt Hot-Reloading tức thì."""
+    """Xóa khóa cấu hình trên L1 Memory Cache và Redis Cache để kích hoạt Hot-Reloading tức thì."""
+    global _l1_config_cache, _l1_config_expiry
+    _l1_config_cache = None
+    _l1_config_expiry = 0.0
+
     client = _get_sync_redis()
     if client is None:
         return

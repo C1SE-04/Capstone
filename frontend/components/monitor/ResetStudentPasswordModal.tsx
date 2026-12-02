@@ -24,7 +24,8 @@ import {
 
 export interface StudentToReset {
   student_id: string;
-  email: string;
+  email?: string | null;
+  username?: string | null;
   nickname?: string | null;
 }
 
@@ -79,7 +80,7 @@ export default function ResetStudentPasswordModal({
 
   if (!isOpen || !student) return null;
 
-  const displayName = student.nickname || student.email.split("@")[0];
+  const displayName = student.nickname || student.username || student.email?.split("@")?.[0] || "Học sinh";
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();

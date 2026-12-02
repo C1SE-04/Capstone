@@ -33,7 +33,7 @@ logger = logging.getLogger("contact_router")
 router = APIRouter(tags=["Contact Hub"])
 
 MAX_CONTENT_LENGTH = 500
-MIN_CONTENT_LENGTH = 5
+MIN_CONTENT_LENGTH = 10
 MAX_ATTACHMENT_SIZE_BYTES = 5 * 1024 * 1024  # 5MB theo AC4
 ALLOWED_IMAGE_TYPES = {"image/jpeg", "image/png", "image/webp", "image/jpg"}
 
@@ -77,7 +77,7 @@ async def submit_contact_form(
 ):
     """
     US 11.5 - API tiếp nhận biểu mẫu liên hệ & đóng góp ý kiến:
-    1. Kiểm tra validation: Họ tên, Email, Chủ đề, Nội dung (5-500 ký tự).
+    1. Kiểm tra validation: Họ tên, Email, Chủ đề, Nội dung (10-500 ký tự).
     2. Xác thực ngầm Google reCAPTCHA v3 (nếu có cấu hình).
     3. Lưu thông tin vào bảng database 'contact_requests'.
     4. Bắn thông báo Webhook tự động tới Discord / Telegram của nhóm phát triển (Dev/PM).
@@ -93,11 +93,11 @@ async def submit_contact_form(
             detail="Vui lòng nhập họ và tên của bạn."
         )
 
-    # 2. Validate nội dung (AC3: 0/500 ký tự)
+    # 2. Validate nội dung (AC3: 10-500 ký tự)
     if not resolved_content or len(resolved_content) < MIN_CONTENT_LENGTH:
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Vui lòng nhập nội dung chi tiết ít nhất {MIN_CONTENT_LENGTH} ký tự."
+            status_code=422,
+            detail="Nội dung liên hệ phải có ít nhất 10 ký tự."
         )
 
     if len(resolved_content) > MAX_CONTENT_LENGTH:

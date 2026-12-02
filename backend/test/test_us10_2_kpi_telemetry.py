@@ -836,7 +836,10 @@ class TestT10_2_5_AdminKpiMetricsAPI:
         )
         assert res is mock_response
         mock_model.generate_content.assert_called_once_with(
-            "Test prompt", stream=False, generation_config={"temperature": 0.2}
+            "Test prompt",
+            stream=False,
+            generation_config={"temperature": 0.2},
+            request_options={"timeout": 30, "retry": None},
         )
         ev = telemetry_queue.get_nowait()
         assert ev["agent_name"] == "Email"

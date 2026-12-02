@@ -1,7 +1,7 @@
 from sqlalchemy.orm import Session
 import models
 
-def get_recent_chat_context(db: Session, session_id: str, limit: int = 5) -> list[dict]:
+def get_recent_chat_context(db: Session, session_id: str, limit: int = 6) -> list[dict]:
     """
     Lấy n tin nhắn gần nhất của một phòng chat, đảo ngược theo thứ tự thời gian
     và format lại cho đúng chuẩn mảng JSON của Gemini.

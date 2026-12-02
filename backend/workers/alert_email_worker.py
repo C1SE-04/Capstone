@@ -145,7 +145,10 @@ def process_safety_alerts(db: Session) -> int:
                     parents = db.query(models.User).filter(models.User.id.in_(parent_ids)).all()
                     student_nickname = links[0].student_nickname
 
-            student_name = student_nickname or (student.email.split("@")[0] if student else "Học sinh")
+            student_name = student_nickname or (
+                (student.username or (student.email.split("@")[0] if student.email else "Học sinh"))
+                if student else "Học sinh"
+            )
             grade = student.grade if (student and student.grade) else 5
 
             # Lớp bảo vệ bổ sung (Defense-in-depth): Nếu tin nhắn không chứa bất kỳ từ cấm hay xúc phạm nào
@@ -325,7 +328,9 @@ def process_academic_alerts(db: Session, cooldown_hours: int = 24) -> int:
                 else "Tỷ lệ Chưa hiểu tăng đột biến trong các bài gần đây"
             )
 
-            student_name = links[0].student_nickname or student.email.split("@")[0]
+            student_name = links[0].student_nickname or student.username or (
+                student.email.split("@")[0] if student.email else "Học sinh"
+            )
 
             # 6. Gọi Gemini sinh email Cảnh Báo Học Tập
             req = schemas.AcademicAlertGenerateRequest(

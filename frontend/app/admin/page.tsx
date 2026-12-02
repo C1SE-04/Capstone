@@ -575,10 +575,32 @@ export default function AdminKpiDashboard() {
     [backendUrl, accessToken]
   );
 
-  // Hàm load tất cả dữ liệu KPI từ Backend
+  // Hàm load tất cả dữ liệu KPI từ Backend (có cache sessionStorage để hiện tức thì khi chuyển tab)
   const loadAllMetrics = useCallback(
     async (silent: boolean = false) => {
-      if (!silent) setIsRefreshing(true);
+      const kpiCacheKey = `sk_admin_kpi_cache_${throughputRange}_${tokenDays}`;
+      let hasCache = false;
+      if (!silent && typeof window !== "undefined") {
+        try {
+          const cached = sessionStorage.getItem(kpiCacheKey);
+          if (cached) {
+            const p = JSON.parse(cached);
+            if (p.overview?.throughput) setOverview(p.overview);
+            if (p.throughput?.items) setThroughput(p.throughput);
+            if (p.tokensData?.items) setTokensData(p.tokensData);
+            if (p.latencyData?.items) setLatencyData(p.latencyData);
+            if (p.agentsData?.agents) setAgentsData(p.agentsData);
+            if (p.heatmapData?.heatmap) setHeatmapData(p.heatmapData);
+            if (p.infraData?.services) setInfraData(p.infraData);
+            if (p.incidentsData) setIncidentsData(p.incidentsData);
+            hasCache = true;
+          }
+        } catch {
+          // Bỏ qua lỗi cache
+        }
+      }
+      if (!accessToken) return;
+      if (!silent && !hasCache) setIsRefreshing(true);
 
       try {
         // Gọi song song các endpoint
@@ -611,6 +633,26 @@ export default function AdminKpiDashboard() {
         if (resInfra && resInfra.services) setInfraData(resInfra);
         if (resIncidents) setIncidentsData(resIncidents);
 
+        if (typeof window !== "undefined") {
+          try {
+            sessionStorage.setItem(
+              kpiCacheKey,
+              JSON.stringify({
+                overview: resOverview?.throughput ? resOverview : undefined,
+                throughput: resThroughput?.items ? resThroughput : undefined,
+                tokensData: resTokens?.items ? resTokens : undefined,
+                latencyData: resLatency?.items ? resLatency : undefined,
+                agentsData: resAgents?.agents ? resAgents : undefined,
+                heatmapData: resHeatmap?.heatmap ? resHeatmap : undefined,
+                infraData: resInfra?.services ? resInfra : undefined,
+                incidentsData: resIncidents ?? undefined,
+              })
+            );
+          } catch {
+            // Bỏ qua lỗi quota sessionStorage
+          }
+        }
+
         setLastRefreshedAt(new Date());
       } catch (e) {
         // Fallback gracefully
@@ -618,7 +660,7 @@ export default function AdminKpiDashboard() {
         setIsRefreshing(false);
       }
     },
-    [fetchWithAuth, throughputRange, tokenDays]
+    [fetchWithAuth, accessToken, throughputRange, tokenDays]
   );
 
   // Mount effect
@@ -836,8 +878,8 @@ export default function AdminKpiDashboard() {
         </section>
       )}
 
-      {/* ── 1. Header & Điều Khiển Auto-Refresh / Xuất Báo Cáo ── */}
-      <header className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 bg-white rounded-2xl p-5 md:p-6 border border-[#F1CCA6] shadow-sm">
+      {/* ── 1. Header & Điều Khiển Auto-Refresh / Xuất Báo Cáo (ẩn khi in PDF vì đã có header riêng) ── */}
+      <header className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 bg-white rounded-2xl p-5 md:p-6 border border-[#F1CCA6] shadow-sm print:hidden">
         <div className="flex items-start md:items-center gap-3.5">
           <div className="w-12 h-12 rounded-2xl bg-[#C1762A] text-white flex items-center justify-center font-black text-xl shadow-md shrink-0">
             KPI
@@ -934,7 +976,7 @@ export default function AdminKpiDashboard() {
       </header>
 
       {/* ── 2. 4 Thẻ KPI Tổng Hợp Đầu Trang (T10.2.6 & AC-KPI-01, 02) ── */}
-      <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 print:grid-cols-2 print:break-inside-avoid">
         {/* Thẻ 1: Throughput & Live RPM */}
         <div className="bg-white rounded-2xl p-5 border border-[#F1CCA6] shadow-sm hover:shadow-md transition-all flex flex-col justify-between">
           <div className="flex items-start justify-between">
@@ -1145,7 +1187,7 @@ export default function AdminKpiDashboard() {
       </section>
 
       {/* ── 3. Widget 1: Biểu Đồ Throughput (3 chế độ: Phút RPM / Giờ RPH / Ngày Daily) ── */}
-      <section className="bg-white rounded-2xl border border-[#F1CCA6] p-5 md:p-6 shadow-sm space-y-4">
+      <section className="bg-white rounded-2xl border border-[#F1CCA6] p-5 md:p-6 shadow-sm space-y-4 print:break-inside-avoid">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[#F1CCA6]/40 pb-4">
           <div>
             <div className="flex items-center gap-2 flex-wrap">
@@ -1364,7 +1406,7 @@ export default function AdminKpiDashboard() {
       </section>
 
       {/* ── 4. Widget 2: Tiêu Thụ Token, Chi Phí API & Phân Rã 6 Model (Ý tưởng 13) ── */}
-      <section className="bg-white rounded-2xl border border-[#F1CCA6] p-5 md:p-6 shadow-sm space-y-5">
+      <section className="bg-white rounded-2xl border border-[#F1CCA6] p-5 md:p-6 shadow-sm space-y-5 print:break-inside-avoid">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[#F1CCA6]/40 pb-4">
           <div>
             <div className="flex items-center gap-2">
@@ -1687,7 +1729,7 @@ export default function AdminKpiDashboard() {
       </section>
 
       {/* ── 5. Widget 3: Độ Trễ SLA (P50/P95/P99) & Đồng Hồ Kim Bán Nguyệt TTFT (T10.2.8) ── */}
-      <section className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+      <section className="grid grid-cols-1 lg:grid-cols-3 gap-6 print:grid-cols-1 print:break-inside-avoid">
         {/* Cột trái: Biểu Đồ Multi-line P50, P95, P99 (2/3 width) */}
         <div className="lg:col-span-2 bg-white rounded-2xl border border-[#F1CCA6] p-5 md:p-6 shadow-sm space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-[#F1CCA6]/40 pb-3">
@@ -2013,7 +2055,7 @@ export default function AdminKpiDashboard() {
       </section>
 
       {/* ── 6. Widget 4: Biểu Đồ Donut Phân Bổ 6 Phân Hệ Agent (AC-KPI-04) ── */}
-      <section className="bg-white rounded-2xl border border-[#F1CCA6] p-5 md:p-6 shadow-sm space-y-5">
+      <section className="bg-white rounded-2xl border border-[#F1CCA6] p-5 md:p-6 shadow-sm space-y-5 print:break-inside-avoid">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[#F1CCA6]/40 pb-4">
           <div>
             <div className="flex items-center gap-2">
@@ -2213,7 +2255,7 @@ export default function AdminKpiDashboard() {
       </section>
 
       {/* ── 7. Widget 5: Bản Đồ Nhiệt 7 Ngày x 24 Giờ Peak Traffic Heatmap (AC-KPI-05) ── */}
-      <section className="bg-white rounded-2xl border border-[#F1CCA6] p-5 md:p-6 shadow-sm space-y-4">
+      <section className="bg-white rounded-2xl border border-[#F1CCA6] p-5 md:p-6 shadow-sm space-y-4 print:break-inside-avoid">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[#F1CCA6]/40 pb-4">
           <div>
             <div className="flex items-center gap-2">
@@ -2374,7 +2416,7 @@ export default function AdminKpiDashboard() {
         const totalHttp = Math.max(1, c2xx + c4xx + c429 + c5xx);
 
         return (
-          <section className="bg-white rounded-2xl border border-[#F1CCA6] p-5 md:p-6 shadow-sm space-y-4">
+          <section className="bg-white rounded-2xl border border-[#F1CCA6] p-5 md:p-6 shadow-sm space-y-4 print:break-inside-avoid">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-[#F1CCA6]/40 pb-3">
               <div>
                 <div className="flex items-center gap-2">
@@ -2481,7 +2523,7 @@ export default function AdminKpiDashboard() {
       })()}
 
       {/* ── 8. Widget 6: Sức Chứa Hạ Tầng & Kết Nối Thực Tế (AC-KPI-06) ── */}
-      <section className="bg-white rounded-2xl border border-[#F1CCA6] p-5 md:p-6 shadow-sm space-y-4">
+      <section className="bg-white rounded-2xl border border-[#F1CCA6] p-5 md:p-6 shadow-sm space-y-4 print:break-inside-avoid">
         <div className="flex items-center justify-between border-b border-[#F1CCA6]/40 pb-3">
           <div>
             <div className="flex items-center gap-2">

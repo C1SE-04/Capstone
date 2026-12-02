@@ -165,15 +165,20 @@ export default function SettingsPage() {
         throw new Error(err.detail || "Không thể cập nhật lớp học");
       }
 
-      // Sau khi DB cập nhật thành công, đồng bộ lại session NextAuth ở tab hiện tại
-      await update({ grade_level: pendingGrade });
+      // Sau khi DB cập nhật thành công, làm mới JWT session (access_token + refresh_token + grade) để không bị 401 ở tab khác
+      const refreshed = await refreshSession(update, true);
+      if (!refreshed) {
+        await update({ grade_level: pendingGrade });
+      }
 
-      // [Task T6.12] Phát sự kiện Broadcast sang các tab cùng browser để trigger update()
+      // [Task T6.12] Phát sự kiện Broadcast kèm token mới sang các tab cùng browser để đồng bộ không bị SESSION_STALE
       if (typeof window !== "undefined" && "BroadcastChannel" in window) {
         const channel = new BroadcastChannel(GRADE_SYNC_CHANNEL);
         channel.postMessage({
           type: GRADE_UPDATED_EVENT,
           grade: pendingGrade,
+          access_token: refreshed?.token,
+          refresh_token: refreshed?.refresh_token,
         });
         channel.close();
       }

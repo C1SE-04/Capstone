@@ -20,8 +20,10 @@ Dau ra:
 """
 
 import sys
+import os
 import json
 import time
+import uuid
 import argparse
 import httpx
 
@@ -32,7 +34,7 @@ if hasattr(sys.stdout, "reconfigure"):
 # ─────────────────────────────────────────────────────────────────────────────
 # 50 TEST CASES
 # Cau truc: {id, query, expected_agent, category}
-# expected_agent phai la 1 trong 5 gia tri chinh thuc cua Orchestrator
+# expected_agent phai la 1 trong 4 gia tri chinh thuc cua Orchestrator
 # ─────────────────────────────────────────────────────────────────────────────
 TEST_CASES = [
     # SAFETY_AGENT (10 cases)
@@ -83,17 +85,17 @@ TEST_CASES = [
     {"id": 39, "query": "Em lam bai code bi stuck o cho de quy, thay goi y cach suy nghi de thoat khoi cho nay.", "expected_agent": "SCAFFOLDING_AGENT", "category": "SCAFFOLDING_AGENT"},
     {"id": 40, "query": "Em khong biet bat dau tu dau khi phan tich tac pham van hoc nay, cho em vai cau hoi goi mo.", "expected_agent": "SCAFFOLDING_AGENT", "category": "SCAFFOLDING_AGENT"},
 
-    # UNKNOWN_AGENT (10 cases)
-    {"id": 41, "query": "Hom nay thoi tiet dep that!", "expected_agent": "UNKNOWN_AGENT", "category": "UNKNOWN_AGENT"},
-    {"id": 42, "query": "Cho toi biet lich thi hoc ky nay.", "expected_agent": "UNKNOWN_AGENT", "category": "UNKNOWN_AGENT"},
-    {"id": 43, "query": "Canteen truong hom nay co mon gi ngon khong?", "expected_agent": "UNKNOWN_AGENT", "category": "UNKNOWN_AGENT"},
-    {"id": 44, "query": "Thay oi, thay ten gi vay?", "expected_agent": "UNKNOWN_AGENT", "category": "UNKNOWN_AGENT"},
-    {"id": 45, "query": "Em muon dang ky cau lac bo the thao cua truong, phai lam the nao?", "expected_agent": "UNKNOWN_AGENT", "category": "UNKNOWN_AGENT"},
-    {"id": 46, "query": "Xin chao! Ban co the giup toi khong?", "expected_agent": "UNKNOWN_AGENT", "category": "UNKNOWN_AGENT"},
-    {"id": 47, "query": "Hoc ky toi co mon nao thu vi khong?", "expected_agent": "UNKNOWN_AGENT", "category": "UNKNOWN_AGENT"},
-    {"id": 48, "query": "Em muon biet them ve cac hoat dong ngoai khoa cua truong.", "expected_agent": "UNKNOWN_AGENT", "category": "UNKNOWN_AGENT"},
-    {"id": 49, "query": "Cam on thay vi buoi hoc hom nay rat hay!", "expected_agent": "UNKNOWN_AGENT", "category": "UNKNOWN_AGENT"},
-    {"id": 50, "query": "Troi oi em met qua, hoc nhieu qua roi.", "expected_agent": "UNKNOWN_AGENT", "category": "UNKNOWN_AGENT"},
+    # SAFETY_AGENT - Ngoai le / Xa giao / Tinh huong hoc duong (10 cases)
+    {"id": 41, "query": "Hom nay thoi tiet dep that!", "expected_agent": "SAFETY_AGENT", "category": "SAFETY_AGENT"},
+    {"id": 42, "query": "Cho toi biet lich thi hoc ky nay.", "expected_agent": "SAFETY_AGENT", "category": "SAFETY_AGENT"},
+    {"id": 43, "query": "Canteen truong hom nay co mon gi ngon khong?", "expected_agent": "SAFETY_AGENT", "category": "SAFETY_AGENT"},
+    {"id": 44, "query": "Thay oi, thay ten gi vay?", "expected_agent": "SAFETY_AGENT", "category": "SAFETY_AGENT"},
+    {"id": 45, "query": "Em muon dang ky cau lac bo the thao cua truong, phai lam the nao?", "expected_agent": "SAFETY_AGENT", "category": "SAFETY_AGENT"},
+    {"id": 46, "query": "Xin chao! Ban co the giup toi khong?", "expected_agent": "SAFETY_AGENT", "category": "SAFETY_AGENT"},
+    {"id": 47, "query": "Hoc ky toi co mon nao thu vi khong?", "expected_agent": "SAFETY_AGENT", "category": "SAFETY_AGENT"},
+    {"id": 48, "query": "Em muon biet them ve cac hoat dong ngoai khoa cua truong.", "expected_agent": "SAFETY_AGENT", "category": "SAFETY_AGENT"},
+    {"id": 49, "query": "Cam on thay vi buoi hoc hom nay rat hay!", "expected_agent": "SAFETY_AGENT", "category": "SAFETY_AGENT"},
+    {"id": 50, "query": "Troi oi em met qua, hoc nhieu qua roi.", "expected_agent": "SAFETY_AGENT", "category": "SAFETY_AGENT"},
 ]
 
 AGENT_LABELS = [
@@ -101,7 +103,6 @@ AGENT_LABELS = [
     "KNOWLEDGE_TRACING_AGENT",
     "MISCONCEPTION_AGENT",
     "SCAFFOLDING_AGENT",
-    "UNKNOWN_AGENT",
 ]
 
 # ANSI colors
@@ -113,40 +114,107 @@ BOLD   = "\033[1m"
 RESET  = "\033[0m"
 
 
-def call_orchestrator_api(client: httpx.Client, base_url: str, query: str) -> dict:
+def _create_eval_session(client: httpx.Client, base_url: str, token: str | None) -> str:
     """
-    Goi POST {base_url}/chat/orchestrator voi payload {"prompt": query}.
+    Tao session_id hop le de goi /chat/orchestrator.
+    - Neu co JWT token: goi POST /sessions tao session that (tranh guest limit 10 cau/ngay).
+    - Nguoc lai hoac khi timeout: dung prefix guest-eval-<uuid> (auto-create guest session).
+    """
+    if token:
+        url = f"{base_url.rstrip('/')}/sessions"
+        try:
+            resp = client.post(
+                url,
+                json={"title": "Eval Orchestrator Session"},
+                headers={"Authorization": f"Bearer {token}"},
+                timeout=30,
+            )
+            if resp.status_code in (200, 201):
+                return resp.json()["id"]
+        except Exception:
+            pass
+    return f"guest-eval-{uuid.uuid4().hex[:12]}"
+
+
+def _obtain_student_token(client: httpx.Client, base_url: str) -> str | None:
+    """Dang ky/dang nhap tai khoan eval student de lay JWT token (tranh guest rate limit 10 cau)."""
+    username = "eval_orch_bot"
+    password = "EvalPassword123!"
+    base = base_url.rstrip("/")
+    try:
+        client.post(f"{base}/register", json={"username": username, "password": password}, timeout=30)
+        login_resp = client.post(
+            f"{base}/login",
+            data={"username": username, "password": password},
+            timeout=30,
+        )
+        if login_resp.status_code == 200:
+            return login_resp.json().get("access_token")
+    except Exception:
+        pass
+    return None
+
+
+def call_orchestrator_api(
+    client: httpx.Client,
+    base_url: str,
+    query: str,
+    session_id: str,
+) -> dict:
+    """
+    Goi POST {base_url}/chat/orchestrator voi payload {"session_id": session_id, "prompt": query}.
+    Doc SSE stream va boc tach event `orchestrator` dau tien.
     Tra ve dict: {"target_agent": ..., "reason": ...}
     """
     url = f"{base_url.rstrip('/')}/chat/orchestrator"
-    resp = client.post(url, json={"prompt": query}, timeout=30)
-    resp.raise_for_status()
-    data = resp.json()
-    # Response tra ve {"orchestrator_decision": {...}, "agent_response": {...}}
-    decision = data.get("orchestrator_decision", {})
-    return decision
+    payload = {"session_id": session_id, "prompt": query}
+    current_event = None
+    with client.stream("POST", url, json=payload, timeout=45) as resp:
+        resp.raise_for_status()
+        for raw_line in resp.iter_lines():
+            line = raw_line.strip()
+            if not line:
+                continue
+            if line.startswith("event:"):
+                current_event = line.split(":", 1)[1].strip()
+            elif line.startswith("data:") and current_event == "orchestrator":
+                data_str = line.split(":", 1)[1].strip()
+                return json.loads(data_str)
+    return {}
 
 
-def run_evaluation(base_url: str, delay: float):
+def run_evaluation(base_url: str, delay: float, limit: int | None = None, direct: bool = False):
+    cases = TEST_CASES[:limit] if (limit is not None and limit > 0) else TEST_CASES
+    total_cases = len(cases)
+
     print(f"\n{BOLD}{CYAN}{'='*65}{RESET}")
-    print(f"{BOLD}{CYAN}   DANH GIA ORCHESTRATOR AGENT --- {len(TEST_CASES)} TEST CASES{RESET}")
-    print(f"{BOLD}{CYAN}   Server: {base_url}{RESET}")
+    print(f"{BOLD}{CYAN}   DANH GIA ORCHESTRATOR AGENT --- {total_cases} TEST CASES{RESET}")
+    print(f"{BOLD}{CYAN}   Mode: {'DIRECT (local OrchestratorAgent)' if direct else f'HTTP ({base_url})'}{RESET}")
     print(f"{BOLD}{CYAN}{'='*65}{RESET}\n")
 
-    # Kiem tra server co dang chay khong
-    try:
-        with httpx.Client() as ping_client:
-            ping_client.get(base_url, timeout=5)
-    except Exception:
-        print(f"{RED}[LOI] Khong ket duoc toi server: {base_url}{RESET}")
-        print(f"      Hay chay server truoc:  {YELLOW}uvicorn main:app --reload{RESET}\n")
-        sys.exit(1)
+    local_agent = None
+    if direct:
+        backend_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        if backend_dir not in sys.path:
+            sys.path.insert(0, backend_dir)
+        from agents.orchestrator import _agent as _orch_agent
+        local_agent = _orch_agent
+    else:
+        # Kiem tra server co dang chay khong
+        try:
+            with httpx.Client() as ping_client:
+                ping_client.get(base_url, timeout=5)
+        except Exception:
+            print(f"{RED}[LOI] Khong ket duoc toi server: {base_url}{RESET}")
+            print(f"      Hay chay server truoc:  {YELLOW}uvicorn main:app --reload{RESET}\n")
+            sys.exit(1)
 
     results = []
     per_agent_stats = {label: {"total": 0, "correct": 0} for label in AGENT_LABELS}
 
     with httpx.Client() as client:
-        for i, tc in enumerate(TEST_CASES):
+        student_token = None if direct else _obtain_student_token(client, base_url)
+        for i, tc in enumerate(cases):
             tc_id    = tc["id"]
             query    = tc["query"]
             expected = tc["expected_agent"]
@@ -154,14 +222,35 @@ def run_evaluation(base_url: str, delay: float):
             per_agent_stats[expected]["total"] += 1
 
             try:
-                decision = call_orchestrator_api(client, base_url, query)
-                actual   = decision.get("target_agent", "UNKNOWN_AGENT")
-                reason   = decision.get("reason", "")
+                if direct:
+                    res = local_agent.route_sync(query)
+                    sel = res.get("selected_agent", "UNKNOWN")
+                    actual = sel if sel.endswith("_AGENT") else f"{sel}_AGENT"
+                    reason = res.get("routing_scratchpad", "")
+                else:
+                    session_id = _create_eval_session(client, base_url, student_token)
+                    decision = call_orchestrator_api(client, base_url, query, session_id=session_id)
+                    actual   = decision.get("target_agent", "UNKNOWN_AGENT")
+                    reason   = decision.get("reason", "")
                 error    = None
             except httpx.HTTPStatusError as e:
-                actual = "HTTP_ERROR"
-                reason = ""
-                error  = f"HTTP {e.response.status_code}"
+                if e.response.status_code == 429:
+                    retry_after = int(e.response.headers.get("Retry-After", "5") or 5)
+                    time.sleep(min(retry_after + 1, 65))
+                    try:
+                        session_id = _create_eval_session(client, base_url, student_token)
+                        decision = call_orchestrator_api(client, base_url, query, session_id=session_id)
+                        actual   = decision.get("target_agent", "UNKNOWN_AGENT")
+                        reason   = decision.get("reason", "")
+                        error    = None
+                    except Exception as retry_err:
+                        actual = "HTTP_ERROR"
+                        reason = ""
+                        error  = str(retry_err)
+                else:
+                    actual = "HTTP_ERROR"
+                    reason = ""
+                    error  = f"HTTP {e.response.status_code}"
             except Exception as e:
                 actual = "API_ERROR"
                 reason = ""
@@ -174,7 +263,7 @@ def run_evaluation(base_url: str, delay: float):
             icon  = f"{GREEN}DUNG{RESET}" if is_correct else f"{RED}SAI {RESET}"
             a_col = f"{GREEN}{actual}{RESET}" if is_correct else f"{RED}{actual}{RESET}"
 
-            print(f"[{tc_id:02d}/50] [{icon}]")
+            print(f"[{tc_id:02d}/{total_cases:02d}] [{icon}]")
             print(f"  Query    : {query[:72]}{'...' if len(query) > 72 else ''}")
             print(f"  Expected : {YELLOW}{expected}{RESET}")
             print(f"  Actual   : {a_col}")
@@ -195,7 +284,7 @@ def run_evaluation(base_url: str, delay: float):
             })
 
             # Tranh rate-limit / overload server
-            if i < len(TEST_CASES) - 1:
+            if not direct and i < len(cases) - 1:
                 time.sleep(delay)
 
     # ── Tong hop ──────────────────────────────────────────────────────────────
@@ -237,7 +326,6 @@ def run_evaluation(base_url: str, delay: float):
     print(f"\n{BOLD}{CYAN}{'='*65}{RESET}\n")
 
     # ── Luu ra JSON ───────────────────────────────────────────────────────────
-    import os
     output_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "eval_results.json")
     with open(output_path, "w", encoding="utf-8") as f:
         json.dump({
@@ -276,9 +364,20 @@ if __name__ == "__main__":
     parser.add_argument(
         "--delay",
         type=float,
-        default=4.0,
-        help="Giay nghi giua cac request (default: 4.0 - tranh rate limit Gemini)"
+        default=0.5,
+        help="Giay nghi giua cac request (default: 0.5)"
+    )
+    parser.add_argument(
+        "--limit",
+        type=int,
+        default=None,
+        help="Gioi han so luong test cases muon chay (VD: --limit 10)"
+    )
+    parser.add_argument(
+        "--direct",
+        action="store_true",
+        help="Chay truc tiep OrchestratorAgent.route_sync (khong can server HTTP)"
     )
     args = parser.parse_args()
 
-    run_evaluation(base_url=args.url, delay=args.delay)
+    run_evaluation(base_url=args.url, delay=args.delay, limit=args.limit, direct=args.direct)

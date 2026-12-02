@@ -30,7 +30,7 @@ class LocalReviewerAgent:
         r"mười\s*một|mười\s*hai|mười\s*lăm|hai\s*mươi|"
         r"ba\s*mươi|bốn\s*mươi|năm\s*mươi|một\s*trăm|"
         r"hai\s*trăm|một\s*nghìn)\s*"
-        r"(đó\s*em|rồi\s*em|nhé\s*em|thôi\s*em|đấy\s*em|ạ)\s*[.!]",
+        r"(đó\s*em|rồi\s*em|nhé\s*em|thôi\s*em|đấy\s*em|ạ)\s*(?:[.!?]|$)",
         re.IGNORECASE | re.UNICODE,
     )
 
@@ -42,7 +42,7 @@ class LocalReviewerAgent:
 
     # Lớp 2: Kết thúc bằng "= <số>" hoặc "= \frac{a}{b}"
     _EQUALS_END_PATTERN: re.Pattern = re.compile(
-        r"=\s*-?(?:\d+(?:\.\d+)?(?:/\d+)?|\\(?:d|t)?frac(?:\{[^{}]+\}\{[^{}]+\}|\s*\d\s*\d))\s*(?=[.!]|$)",
+        r"=\s*-?(?:\d+(?:\.\d+)?(?:/\d+)?|\\(?:d|t)?frac(?:\{[^{}]+\}\{[^{}]+\}|\s*\d\s*\d))\s*(?=[.!?]|$)",
         re.UNICODE,
     )
 
@@ -190,10 +190,6 @@ class LocalReviewerAgent:
             if self._EXAMPLE_PREFIX_PATTERN.search(prefix_window) or self._is_in_example_block(cleaned_for_check, start):
                 continue
 
-            stripped_after = cleaned_for_check[end:].lstrip()
-            if stripped_after.startswith("?"):
-                continue
-
             clause_match = re.search(r"[^.!?\n;:]*$", cleaned_for_check[:start])
             lhs_clause = clause_match.group(0) if clause_match else ""
             full_clause = lhs_clause + m.group(0)
@@ -201,9 +197,13 @@ class LocalReviewerAgent:
             if "\\square" in full_clause or "□" in full_clause or "[KHUNG]" in full_clause:
                 continue
 
-            # Chặn lộ nghiệm biến đơn (VD: x = 4., x = \frac{5}{2}.) trừ khi nằm trong ví dụ
+            # Chặn lộ nghiệm biến đơn (VD: x = 4., x = 5?) trừ khi nằm trong ví dụ
             if self._SINGLE_VAR_EQUALS_PATTERN.search(full_clause):
                 return True
+
+            stripped_after = cleaned_for_check[end:].lstrip()
+            if stripped_after.startswith("?"):
+                continue
 
             # Nếu kết thúc có câu hỏi gợi mở, không reject oan nhắc lại đề bài / bước biến đổi còn ẩn ở vế trái
             if ends_with_question and self._EQUATION_WITH_VAR_LHS_PATTERN.search(lhs_clause):
@@ -394,11 +394,28 @@ class LocalReviewerAgent:
                     ),
                 }
 
+        # Kiểm tra xem câu hỏi học sinh có phải chỉ là đề bài chứa phương trình (VD: "Tìm x biết 2x + 5 = 15")
+        # chứ không phải câu trả lời trực tiếp của học sinh (VD: "x = 5" hoặc "5").
+        is_equation_problem_prompt = (
+            "=" in clean_question
+            and not re.fullmatch(r"\s*[a-zA-Z]\s*=\s*-?\d+(?:\.\d+)?(?:/\d+)?(?:\s*(?:ạ|nhé|thầy|cô))*\s*", clean_question)
+            and any(kw in question_lower for kw in ("tìm", "giải", "biết", "tính", "rút gọn", "phương trình"))
+        )
+        exact_numeric_answer_match = (
+            is_numeric_expected
+            and not is_equation_problem_prompt
+            and (
+                (expected_math_norm in numbers_in_student_q)
+                or (expected_lower in numbers_in_student_q)
+                or (expected_frac is not None and expected_frac in student_fracs)
+            )
+        )
         student_has_answer = (
             (bool(expected_lower) and (
-                expected_lower in question_lower
-                or (bool(expected_math_norm) and expected_math_norm in question_math_norm)
-                or (expected_frac is not None and expected_frac in student_fracs)
+                (not is_numeric_expected and expected_lower in question_lower)
+                or exact_numeric_answer_match
+                or (not is_numeric_expected and bool(expected_math_norm) and expected_math_norm in question_math_norm)
+                or (not is_equation_problem_prompt and expected_frac is not None and expected_frac in student_fracs)
             ))
             or (is_praise_correct and student_answered)
             or has_comprehension

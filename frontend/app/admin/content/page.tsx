@@ -84,17 +84,40 @@ export default function AdminContentPage() {
 
   useEffect(() => {
     let ignore = false;
+    const cacheKey = "sk_admin_curriculum_topics";
+    if (typeof window !== "undefined") {
+      try {
+        const cached = sessionStorage.getItem(cacheKey);
+        if (cached) {
+          const parsed = JSON.parse(cached);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            setTopics(parsed);
+            setIsLoading(false);
+          }
+        }
+      } catch {
+        // Bỏ qua lỗi cache
+      }
+    }
+
     const init = async () => {
       try {
         const res = await authFetch(`${BACKEND_URL}/admin/curriculum/topics`);
         if (res.ok && !ignore) {
           const data = await res.json();
-          setTopics(Array.isArray(data) ? data : data.items || []);
+          const items = Array.isArray(data) ? data : data.items || [];
+          setTopics(items);
+          try {
+            sessionStorage.setItem(cacheKey, JSON.stringify(items));
+          } catch {
+            // Bỏ qua lỗi quota sessionStorage
+          }
         } else {
           const mockRes = await authFetch(`${BACKEND_URL}/admin/mock/curriculum/topics`);
           if (mockRes.ok && !ignore) {
             const data = await mockRes.json();
-            setTopics(Array.isArray(data) ? data : data.items || []);
+            const items = Array.isArray(data) ? data : data.items || [];
+            setTopics(items);
           }
         }
       } catch {
