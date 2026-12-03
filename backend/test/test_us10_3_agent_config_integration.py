@@ -110,7 +110,7 @@ class TestUS10_3_AgentConfigIntegration(unittest.TestCase):
              patch.dict(os.environ, {"GEMINI_API_KEY": "AIzaFakeKey"}):
 
             mock_resp = MagicMock()
-            mock_resp.text = '{"alert_type": "ACADEMIC_ALERT", "email_subject": "Cảnh báo học tập", "email_body_html": "<p>Nội dung</p>", "recommended_actions_for_parent": ["Giúp con học"], "pedagogical_notes": "Cần cố gắng", "severity_level": "WARNING"}'
+            mock_resp.text = '{"alert_type": "ACADEMIC_ALERT", "email_subject": "Cảnh báo học tập", "student_name": "Bé An", "grade": 5, "trigger_reason": "Điểm thấp liên tục", "summary": "Bé đang gặp khó khăn với phân số.", "strengths_observed": "Chăm chỉ làm bài.", "learning_gap_analysis": "Cần củng cố quy đồng mẫu số.", "actionable_parent_advice": ["Giúp con luyện tập thêm"], "suggested_conversation_opener": "Hôm nay con học phần phân số thế nào?"}'
             mock_instance = MagicMock()
             mock_instance.generate_content.return_value = mock_resp
             mock_model_cls.return_value = mock_instance
@@ -207,6 +207,47 @@ class TestUS10_3_AgentConfigIntegration(unittest.TestCase):
                     found_occurrences.append(file_path)
 
         self.assertEqual(found_occurrences, [], f"Phát hiện gemini-1.5-flash còn tồn tại trong: {found_occurrences}")
+
+    def test_router_allows_gemini_38_as_primary_backup(self):
+        """7. Router ưu tiên backup_model gemini-3.8-flash đứng đầu chuỗi failover."""
+        active, chain = router._resolve_model_and_fallbacks({
+            "primary_model": "gemini-3.5-flash-lite",
+            "backup_model": "gemini-3.8-flash",
+        })
+        self.assertEqual(active, "gemini-3.5-flash-lite")
+        self.assertEqual(chain[0], "gemini-3.8-flash")
+        self.assertIn("gemini-3.1-flash-lite", chain)
+
+    @patch("services.system_config_service.get_system_settings")
+    def test_flashcard_prompt_failover_to_gemini_38(self, mock_get_settings):
+        """8. Flashcard gọi gemini-3.5-flash chính và tự failover sang gemini-3.8-flash khi lỗi."""
+        mock_get_settings.return_value = {
+            "flashcard_model": "gemini-3.5-flash",
+            "backup_model": "gemini-3.8-flash",
+        }
+        called_models = []
+
+        def _fake_model_factory(model_name, **kwargs):
+            called_models.append(model_name)
+            inst = MagicMock()
+            if model_name == "gemini-3.5-flash":
+                inst.generate_content.side_effect = Exception("429 Resource exhausted")
+            else:
+                resp = MagicMock()
+                resp.text = '{"problem_statement": "2x=10", "key_takeaway": "Chia 2", "final_answer": "x=5", "topic_tag": "Tìm X"}'
+                inst.generate_content.return_value = resp
+            return inst
+
+        with patch("google.generativeai.configure"), \
+             patch("google.generativeai.GenerativeModel", side_effect=_fake_model_factory), \
+             patch.dict(os.environ, {"GEMINI_API_KEY": "AIzaFakeKey"}):
+            res = flashcard_prompt.generate_flashcard_content(
+                messages=[{"sender_type": "USER", "content": "Tìm x: 2x = 10"}]
+            )
+
+        self.assertEqual(called_models, ["gemini-3.5-flash", "gemini-3.8-flash"])
+        self.assertFalse(res.is_fallback)
+        self.assertEqual(res.final_answer, "x=5")
 
 
 if __name__ == "__main__":

@@ -103,13 +103,13 @@ def classify_problem(
 
     genai.configure(api_key=key)
 
-    # US 10.3 (Task T10.3.3): Đọc classifier_model động từ SystemConfigService
-    try:
-        from services.system_config_service import get_system_settings
-        sys_config = get_system_settings()
-        model_name = sys_config.get("classifier_model") or os.getenv("GEMINI_CLASSIFIER_MODEL") or os.getenv("GEMINI_MODEL", "gemini-3.1-flash-lite")
-    except Exception:
-        model_name = os.getenv("GEMINI_CLASSIFIER_MODEL") or os.getenv("GEMINI_MODEL", "gemini-3.1-flash-lite")
+    # US 10.3 (Task T10.3.3): Đọc classifier_model và backup_model động từ SystemConfigService
+    from agents.gemini_failover import invoke_with_backup, resolve_agent_models
+    model_name, backup_model = resolve_agent_models(
+        config_key="classifier_model",
+        env_var="GEMINI_CLASSIFIER_MODEL",
+        default_primary="gemini-3.1-flash-lite",
+    )
 
     formatted_history = (
         _format_history_for_gemini(history_problems)
@@ -159,14 +159,14 @@ Chỉ trả về JSON thuần túy theo cấu trúc:
 }}
 """
 
-    try:
+    def _call_classifier_model(target_model: str):
         model = genai.GenerativeModel(
-            model_name=model_name,
+            model_name=target_model,
             system_instruction=PROBLEM_CLASSIFICATION_SYSTEM_INSTRUCTION,
             generation_config={"temperature": 0.1, "response_mime_type": "application/json"}
         )
         from middleware.gemini_telemetry import generate_with_telemetry
-        response = generate_with_telemetry(model, prompt, model_name, "Classifier")
+        response = generate_with_telemetry(model, prompt, target_model, "Classifier")
         raw_text = response.text.strip()
 
         if raw_text.startswith("```json"):
@@ -187,6 +187,8 @@ Chỉ trả về JSON thuần túy theo cấu trúc:
         validated = ProblemClassificationResult.model_validate(result_dict)
         return validated
 
+    try:
+        return invoke_with_backup(model_name, backup_model, "Classifier", _call_classifier_model)
     except Exception as e:
         print(f"[Cảnh báo Problem Classifier] Lỗi khi gọi Gemini: {e}")
         return _heuristic_classification_fallback(

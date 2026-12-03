@@ -42,12 +42,12 @@ _l1_config_expiry: float = 0.0
 # Giá trị cấu hình mặc định (phục vụ khởi tạo khi DB chưa có row 'current')
 DEFAULT_SYSTEM_SETTINGS: Dict[str, Any] = {
     "id": "current",
-    "primary_model": "gemini-3.8-flash",
+    "primary_model": "gemini-3.5-flash-lite",
     "parent_insight_model": "gemini-3.5-flash",
     "classifier_model": "gemini-3.1-flash-lite",
     "email_model": "gemini-3.1-flash-lite",
-    "flashcard_model": "gemini-3.5-flash-lite",
-    "backup_model": "gemini-3.5-flash-lite",
+    "flashcard_model": "gemini-3.5-flash",
+    "backup_model": "gemini-3.8-flash",
     "temperature": 0.35,
     "top_p": 0.90,
     "max_output_tokens": 1024,

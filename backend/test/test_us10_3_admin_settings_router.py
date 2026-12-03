@@ -89,12 +89,12 @@ class TestUS10_3_AdminSettingsRouter(unittest.TestCase):
         """1. GET /admin/settings: Đọc cấu hình đầy đủ và trả về API Key masked."""
         res = get_admin_settings(db=self.db)
         self.assertEqual(res.id, "current")
-        self.assertEqual(res.primary_model, "gemini-3.8-flash")
+        self.assertEqual(res.primary_model, "gemini-3.5-flash-lite")
         self.assertEqual(res.parent_insight_model, "gemini-3.5-flash")
         self.assertEqual(res.classifier_model, "gemini-3.1-flash-lite")
         self.assertEqual(res.email_model, "gemini-3.1-flash-lite")
-        self.assertEqual(res.flashcard_model, "gemini-3.5-flash-lite")
-        self.assertEqual(res.backup_model, "gemini-3.5-flash-lite")
+        self.assertEqual(res.flashcard_model, "gemini-3.5-flash")
+        self.assertEqual(res.backup_model, "gemini-3.8-flash")
         self.assertIsNotNone(res.api_key_masked)
         self.assertTrue(res.api_key_masked.startswith("••••") or "Chưa cấu hình" in res.api_key_masked)
 
@@ -230,8 +230,8 @@ class TestUS10_3_AdminSettingsRouter(unittest.TestCase):
             current_user=self.admin_user,
         )
 
-        # Cấu hình phải trở về gemini-3.8-flash ban đầu
-        self.assertEqual(restored.primary_model, "gemini-3.8-flash")
+        # Cấu hình phải trở về gemini-3.5-flash-lite ban đầu
+        self.assertEqual(restored.primary_model, "gemini-3.5-flash-lite")
 
 
 if __name__ == "__main__":

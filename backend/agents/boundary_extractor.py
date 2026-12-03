@@ -69,7 +69,12 @@ def extract_problem_boundary(
         return _heuristic_boundary_fallback(messages, reason="Không tìm thấy GEMINI_API_KEY")
 
     genai.configure(api_key=key)
-    model_name = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+    from agents.gemini_failover import invoke_with_backup, resolve_agent_models
+    model_name, backup_model = resolve_agent_models(
+        config_key="flashcard_model",
+        env_var="GEMINI_FLASHCARD_MODEL",
+        default_primary="gemini-3.5-flash",
+    )
     
     formatted_convo = _format_conversation_for_gemini(messages)
     
@@ -90,14 +95,14 @@ Chỉ trả về JSON thuần túy theo cấu trúc:
 }}
 """
 
-    try:
+    def _call_boundary_model(target_model: str):
         model = genai.GenerativeModel(
-            model_name=model_name,
+            model_name=target_model,
             system_instruction=BOUNDARY_EXTRACTION_SYSTEM_INSTRUCTION,
             generation_config={"temperature": 0.1, "response_mime_type": "application/json"}
         )
         from middleware.gemini_telemetry import generate_with_telemetry
-        response = generate_with_telemetry(model, prompt, model_name, "Flashcard")
+        response = generate_with_telemetry(model, prompt, target_model, "Flashcard")
         raw_text = response.text.strip()
 
         if raw_text.startswith("```json"):
@@ -135,6 +140,8 @@ Chỉ trả về JSON thuần túy theo cấu trúc:
             is_fallback=False
         )
 
+    try:
+        return invoke_with_backup(model_name, backup_model, "Flashcard", _call_boundary_model)
     except Exception as e:
         print(f"[Cảnh báo Boundary Extraction] Lỗi khi gọi Gemini: {e}")
         return _heuristic_boundary_fallback(messages, reason=str(e))

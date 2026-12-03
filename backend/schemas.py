@@ -1132,13 +1132,13 @@ class AdminTopicListResponse(BaseModel):
 
 class AdminSystemSettings(BaseModel):
     id: str = "current"
-    primary_model: str = "gemini-3.8-flash"
+    primary_model: str = "gemini-3.5-flash-lite"
     parent_insight_model: str = "gemini-3.5-flash"
     classifier_model: str = "gemini-3.1-flash-lite"
     email_model: str = "gemini-3.1-flash-lite"
-    flashcard_model: str = "gemini-3.5-flash-lite"
-    backup_model: str = "gemini-3.5-flash-lite"
-    model_name: Optional[str] = "gemini-3.8-flash"  # Backward compatibility
+    flashcard_model: str = "gemini-3.5-flash"
+    backup_model: str = "gemini-3.8-flash"
+    model_name: Optional[str] = "gemini-3.5-flash-lite"  # Backward compatibility
 
     temperature: float = 0.35
     top_p: float = 0.90

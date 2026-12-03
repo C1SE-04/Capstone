@@ -63,17 +63,17 @@ class TestUS10_3_SystemConfigService(unittest.TestCase):
 
         self.assertIsNotNone(settings)
         self.assertEqual(settings["id"], "current")
-        self.assertEqual(settings["primary_model"], "gemini-3.8-flash")
+        self.assertEqual(settings["primary_model"], "gemini-3.5-flash-lite")
         self.assertEqual(settings["parent_insight_model"], "gemini-3.5-flash")
         self.assertEqual(settings["classifier_model"], "gemini-3.1-flash-lite")
         self.assertEqual(settings["email_model"], "gemini-3.1-flash-lite")
-        self.assertEqual(settings["flashcard_model"], "gemini-3.5-flash-lite")
-        self.assertEqual(settings["backup_model"], "gemini-3.5-flash-lite")
+        self.assertEqual(settings["flashcard_model"], "gemini-3.5-flash")
+        self.assertEqual(settings["backup_model"], "gemini-3.8-flash")
 
         # Kiểm tra _write_to_cache được gọi để nạp cache
         mock_write_cache.assert_called_once()
         cached_data = mock_write_cache.call_args[0][0]
-        self.assertEqual(cached_data["primary_model"], "gemini-3.8-flash")
+        self.assertEqual(cached_data["primary_model"], "gemini-3.5-flash-lite")
 
     @patch("services.system_config_service._read_from_cache")
     def test_get_settings_cache_hit_returns_cached_data_without_db(self, mock_read_cache):
@@ -127,7 +127,7 @@ class TestUS10_3_SystemConfigService(unittest.TestCase):
         self.assertEqual(len(audits), 1)
         self.assertEqual(audits[0]["changed_by"], "admin_test@socratickid.edu.vn")
         self.assertIn("Đổi sang 3.5-flash", audits[0]["change_summary"])
-        self.assertEqual(audits[0]["previous_config"]["primary_model"], "gemini-3.8-flash")
+        self.assertEqual(audits[0]["previous_config"]["primary_model"], "gemini-3.5-flash-lite")
         self.assertEqual(audits[0]["new_config"]["primary_model"], "gemini-3.5-flash")
 
     @patch("services.system_config_service._invalidate_cache")
@@ -157,8 +157,8 @@ class TestUS10_3_SystemConfigService(unittest.TestCase):
             db=self.db,
         )
 
-        # Cấu hình phải được khôi phục về bản cũ (primary_model ban đầu: gemini-3.8-flash)
-        self.assertEqual(rolled_back["primary_model"], "gemini-3.8-flash")
+        # Cấu hình phải được khôi phục về bản cũ (primary_model ban đầu: gemini-3.5-flash-lite)
+        self.assertEqual(rolled_back["primary_model"], "gemini-3.5-flash-lite")
         self.assertEqual(rolled_back["max_output_tokens"], 1024)
 
         # Phải sinh ra thêm 1 bản ghi audit ghi nhận thao tác rollback

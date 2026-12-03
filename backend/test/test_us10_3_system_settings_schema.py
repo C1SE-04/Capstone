@@ -54,12 +54,12 @@ class TestUS10_3_SystemSettingsSchema(unittest.TestCase):
         self.assertEqual(setting.id, "current")
 
         # 6 Model AI phân hệ
-        self.assertEqual(setting.primary_model, "gemini-3.8-flash")
+        self.assertEqual(setting.primary_model, "gemini-3.5-flash-lite")
         self.assertEqual(setting.parent_insight_model, "gemini-3.5-flash")
         self.assertEqual(setting.classifier_model, "gemini-3.1-flash-lite")
         self.assertEqual(setting.email_model, "gemini-3.1-flash-lite")
-        self.assertEqual(setting.flashcard_model, "gemini-3.5-flash-lite")
-        self.assertEqual(setting.backup_model, "gemini-3.5-flash-lite")
+        self.assertEqual(setting.flashcard_model, "gemini-3.5-flash")
+        self.assertEqual(setting.backup_model, "gemini-3.8-flash")
 
         # Generation config
         self.assertEqual(float(setting.temperature), 0.35)
@@ -110,12 +110,12 @@ class TestUS10_3_SystemSettingsSchema(unittest.TestCase):
 
         loaded = self.session.query(SystemSettings).filter_by(id="current").first()
         self.assertIsNotNone(loaded)
-        self.assertEqual(loaded.primary_model, "gemini-3.8-flash")
+        self.assertEqual(loaded.primary_model, "gemini-3.5-flash-lite")
         self.assertEqual(loaded.parent_insight_model, "gemini-3.5-flash")
         self.assertEqual(loaded.classifier_model, "gemini-3.1-flash-lite")
         self.assertEqual(loaded.email_model, "gemini-3.1-flash-lite")
-        self.assertEqual(loaded.flashcard_model, "gemini-3.5-flash-lite")
-        self.assertEqual(loaded.backup_model, "gemini-3.5-flash-lite")
+        self.assertEqual(loaded.flashcard_model, "gemini-3.5-flash")
+        self.assertEqual(loaded.backup_model, "gemini-3.8-flash")
 
     def test_audit_log_persistence_with_json(self):
         """Kiểm tra bảng system_setting_audits lưu trữ đúng cấu trúc JSON."""

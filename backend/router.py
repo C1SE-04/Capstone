@@ -29,12 +29,11 @@ from middleware.gemini_telemetry import (
 from middleware.telemetry_middleware import push_failover_event
 
 # Tên model fallback mặc định khi DB SystemSettings và GEMINI_CHAT_MODEL đều không chỉ định.
-# Lưu ý: SystemSettings mặc định primary_model="gemini-3.8-flash" cho Admin Hub, còn
-# _FORBIDDEN_BACKUP_MODELS chỉ chặn đưa 3.6/3.8 vào chuỗi failover/rotation tự động
-# để tránh đốt quota RPM của model nặng khi model chính gặp lỗi 429/timeout.
+# Theo cấu hình đồng bộ: Chat Socratic chính dùng gemini-3.5-flash-lite, còn gemini-3.8-flash
+# làm trạm dự phòng (backup_model) chung cho toàn bộ các phân hệ.
 _ACTIVE_MODEL_NAME = "gemini-3.5-flash-lite"
 _ROTATION_LITE_MODELS: tuple[str, str] = ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
-_FORBIDDEN_BACKUP_MODELS: set[str] = {"gemini-3.6-flash", "gemini-3.8-flash"}
+_FORBIDDEN_BACKUP_MODELS: set[str] = {"gemini-3.6-flash"}
 _ROTATION_COUNTER = itertools.count()
 _ROTATION_LOCK = threading.Lock()
 _DEFAULT_MAX_OUTPUT_TOKENS = 1024
@@ -328,7 +327,7 @@ def _resolve_model_and_fallbacks(sys_config: Optional[dict]) -> tuple[str, list[
     Xác định primary model và chuỗi failover hợp lệ.
     - Hỗ trợ xoay vòng gemini-3.5-flash-lite <-> gemini-3.1-flash-lite khi bật GEMINI_ROTATE_LITE_MODELS=1
       hoặc sys_config['rotate_lite_models'].
-    - Tuyệt đối không đưa gemini-3.6-flash hoặc gemini-3.8-flash vào failover/rotation.
+    - Ưu tiên đưa backup_model cấu hình (mặc định gemini-3.8-flash) lên đầu chuỗi failover.
     """
     rotate_env = os.getenv("GEMINI_ROTATE_LITE_MODELS", "").strip().lower() in ("1", "true", "yes")
     rotate_cfg = bool(sys_config and sys_config.get("rotate_lite_models"))
@@ -347,6 +346,7 @@ def _resolve_model_and_fallbacks(sys_config: Optional[dict]) -> tuple[str, list[
     configured_backup = (
         (sys_config.get("backup_model") if sys_config else None)
         or os.getenv("GEMINI_BACKUP_MODEL")
+        or "gemini-3.8-flash"
     )
     candidates: list[str] = []
     if configured_backup and configured_backup not in _FORBIDDEN_BACKUP_MODELS:

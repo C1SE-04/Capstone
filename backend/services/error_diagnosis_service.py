@@ -5,7 +5,7 @@ Dịch vụ điều phối kết nối Gemini API để thực hiện Root Cause
   - Tích hợp Dynamic Model Selection qua SystemConfigService (Ưu tiên gemini-3.5-flash).
   - Kiểm soát Timeout nghiêm ngặt bằng ThreadPoolExecutor chống treo luồng worker.
   - Tự động nhận diện lỗi xác thực (401/403) để ngắt sớm, không lãng phí thời gian retry.
-  - Tự động chuyển mạch Failover sang backup_model (gemini-3.5-flash-lite) khi lỗi 429/503.
+  - Tự động chuyển mạch Failover sang backup_model (gemini-3.8-flash) khi lỗi 429/503.
   - Graceful Fallback: Chẩn đoán cục bộ (Local Heuristic Rule) khi mất mạng/hết quota hoàn toàn.
   - Đảm bảo 100% không văng exception làm chết tiến trình backend.
 """
@@ -42,11 +42,11 @@ class ErrorDiagnosisService:
             settings = get_system_settings(db=db)
             # Ưu tiên model thông minh và ít tải nhất (gemini-3.5-flash từ parent_insight_model)
             self.primary_model = settings.get("parent_insight_model") or "gemini-3.5-flash"
-            self.backup_model = settings.get("backup_model") or "gemini-3.5-flash-lite"
+            self.backup_model = settings.get("backup_model") or "gemini-3.8-flash"
         except Exception as exc:
             logger.warning(f"Không thể đọc SystemConfigService: {exc}. Dùng cấu hình mặc định.")
             self.primary_model = "gemini-3.5-flash"
-            self.backup_model = "gemini-3.5-flash-lite"
+            self.backup_model = "gemini-3.8-flash"
 
         # 2. Khởi tạo Gemini API Client
         self.api_key = os.getenv("GEMINI_API_KEY", "").strip()
@@ -167,7 +167,7 @@ class ErrorDiagnosisService:
         """
         Thực hiện chẩn đoán lỗi hoàn chỉnh với cơ chế chống lỗi 3 tầng:
           1. Gọi Primary Model (gemini-3.5-flash).
-          2. Nếu lỗi/timeout -> Chuyển mạch sang Backup Model (gemini-3.5-flash-lite).
+          2. Nếu lỗi/timeout -> Chuyển mạch sang Backup Model (gemini-3.8-flash).
           3. Nếu cả 2 đều lỗi -> Kích hoạt Local Heuristic Fallback.
         """
         error_data = self._extract_error_dict(error_input)

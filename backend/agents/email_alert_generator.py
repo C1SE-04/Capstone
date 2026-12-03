@@ -154,13 +154,13 @@ def generate_academic_alert_email(
 
     genai.configure(api_key=key)
 
-    # US 10.3 (Task T10.3.3): Đọc email_model động từ SystemConfigService
-    try:
-        from services.system_config_service import get_system_settings
-        sys_config = get_system_settings()
-        model_name = sys_config.get("email_model") or os.getenv("GEMINI_EMAIL_MODEL") or os.getenv("GEMINI_MODEL", "gemini-3.1-flash-lite")
-    except Exception:
-        model_name = os.getenv("GEMINI_EMAIL_MODEL") or os.getenv("GEMINI_MODEL", "gemini-3.1-flash-lite")
+    # US 10.3 (Task T10.3.3): Đọc email_model và backup_model động từ SystemConfigService
+    from agents.gemini_failover import invoke_with_backup, resolve_agent_models
+    model_name, backup_model = resolve_agent_models(
+        config_key="email_model",
+        env_var="GEMINI_EMAIL_MODEL",
+        default_primary="gemini-3.1-flash-lite",
+    )
 
     # Format danh sách bài toán gần đây
     problems_lines = []
@@ -203,16 +203,16 @@ Chỉ xuất ra đúng định dạng JSON thuần túy theo cấu trúc:
 }}
 """
 
-    try:
+    def _call_academic_email(target_model: str):
         model = genai.GenerativeModel(
-            model_name=model_name,
+            model_name=target_model,
             system_instruction=ACADEMIC_ALERT_SYSTEM_INSTRUCTION
         )
         from middleware.gemini_telemetry import generate_with_telemetry
         response = generate_with_telemetry(
             model,
             prompt,
-            model_name,
+            target_model,
             "Email",
             generation_config={
                 "temperature": 0.2,
@@ -224,6 +224,9 @@ Chỉ xuất ra đúng định dạng JSON thuần túy theo cấu trúc:
         data = json.loads(response.text.strip())
         data["is_fallback"] = False
         return AcademicAlertEmailResult.model_validate(data)
+
+    try:
+        return invoke_with_backup(model_name, backup_model, "Email", _call_academic_email)
     except Exception as e:
         return _fallback_academic_alert(request_data, f"Lỗi gọi Gemini API: {str(e)}")
 
@@ -243,13 +246,13 @@ def generate_safety_alert_email(
 
     genai.configure(api_key=key)
 
-    # US 10.3 (Task T10.3.3): Đọc email_model động từ SystemConfigService
-    try:
-        from services.system_config_service import get_system_settings
-        sys_config = get_system_settings()
-        model_name = sys_config.get("email_model") or os.getenv("GEMINI_EMAIL_MODEL") or os.getenv("GEMINI_MODEL", "gemini-3.1-flash-lite")
-    except Exception:
-        model_name = os.getenv("GEMINI_EMAIL_MODEL") or os.getenv("GEMINI_MODEL", "gemini-3.1-flash-lite")
+    # US 10.3 (Task T10.3.3): Đọc email_model và backup_model động từ SystemConfigService
+    from agents.gemini_failover import invoke_with_backup, resolve_agent_models
+    model_name, backup_model = resolve_agent_models(
+        config_key="email_model",
+        env_var="GEMINI_EMAIL_MODEL",
+        default_primary="gemini-3.1-flash-lite",
+    )
 
     # Giữ nguyên văn tin nhắn của học sinh (không che mờ bằng dấu *)
     raw_message = request_data.original_message.strip() if request_data.original_message else ""
@@ -285,16 +288,16 @@ Chỉ xuất ra đúng định dạng JSON thuần túy theo cấu trúc:
 }}
 """
 
-    try:
+    def _call_safety_email(target_model: str):
         model = genai.GenerativeModel(
-            model_name=model_name,
+            model_name=target_model,
             system_instruction=SAFETY_ALERT_SYSTEM_INSTRUCTION
         )
         from middleware.gemini_telemetry import generate_with_telemetry
         response = generate_with_telemetry(
             model,
             prompt,
-            model_name,
+            target_model,
             "Email",
             generation_config={
                 "temperature": 0.2,
@@ -308,5 +311,8 @@ Chỉ xuất ra đúng định dạng JSON thuần túy theo cấu trúc:
         data["censored_snippet"] = data.get("censored_snippet") or raw_message
         data["is_fallback"] = False
         return SafetyAlertEmailResult.model_validate(data)
+
+    try:
+        return invoke_with_backup(model_name, backup_model, "Email", _call_safety_email)
     except Exception as e:
         return _fallback_safety_alert(request_data, f"Lỗi gọi Gemini API: {str(e)}")
