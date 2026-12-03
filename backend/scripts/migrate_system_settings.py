@@ -30,12 +30,12 @@ from database import engine
 # Singleton Row (id = 'current') lưu trữ toàn bộ cấu hình hoạt động của SocraticKid.
 #
 # 6 Dropdown Model tương ứng 6 phân hệ:
-#   - primary_model        : Chat Socratic (GEMINI_CHAT_MODEL) -> gemini-3.8-flash
+#   - primary_model        : Chat Socratic (GEMINI_CHAT_MODEL) -> gemini-3.5-flash-lite
 #   - parent_insight_model : Báo Cáo Phụ Huynh (GEMINI_INSIGHT_MODEL) -> gemini-3.5-flash
 #   - classifier_model     : Phân Loại SGK (GEMINI_CLASSIFIER_MODEL) -> gemini-3.1-flash-lite
 #   - email_model          : Email Cảnh Báo (GEMINI_EMAIL_MODEL) -> gemini-3.1-flash-lite
-#   - flashcard_model      : Flashcard & Bookmark (GEMINI_FLASHCARD_MODEL) -> gemini-3.5-flash-lite
-#   - backup_model         : Dự Phòng Failover (GEMINI_BACKUP_MODEL) -> gemini-3.5-flash-lite
+#   - flashcard_model      : Flashcard & Bookmark (GEMINI_FLASHCARD_MODEL) -> gemini-3.5-flash
+#   - backup_model         : Dự Phòng Failover (GEMINI_BACKUP_MODEL) -> gemini-3.8-flash
 #
 # BẢO MẬT: TUYỆT ĐỐI KHÔNG lưu API Key vào DB. api_key_override và multi_key_pool
 # đã bị loại bỏ hoàn toàn khỏi schema.
@@ -45,12 +45,12 @@ CREATE TABLE IF NOT EXISTS system_settings (
     id                      VARCHAR(32)     PRIMARY KEY DEFAULT 'current',
 
     -- 6 Cột Model AI cho 6 phân hệ (US 10.3)
-    primary_model           VARCHAR(64)     NOT NULL DEFAULT 'gemini-3.8-flash',
+    primary_model           VARCHAR(64)     NOT NULL DEFAULT 'gemini-3.5-flash-lite',
     parent_insight_model    VARCHAR(64)     NOT NULL DEFAULT 'gemini-3.5-flash',
     classifier_model        VARCHAR(64)     NOT NULL DEFAULT 'gemini-3.1-flash-lite',
     email_model             VARCHAR(64)     NOT NULL DEFAULT 'gemini-3.1-flash-lite',
-    flashcard_model         VARCHAR(64)     NOT NULL DEFAULT 'gemini-3.5-flash-lite',
-    backup_model            VARCHAR(64)     NOT NULL DEFAULT 'gemini-3.5-flash-lite',
+    flashcard_model         VARCHAR(64)     NOT NULL DEFAULT 'gemini-3.5-flash',
+    backup_model            VARCHAR(64)     NOT NULL DEFAULT 'gemini-3.8-flash',
 
     -- Tham số Sinh văn bản (Generation Config)
     temperature             NUMERIC(3, 2)   NOT NULL DEFAULT 0.35,

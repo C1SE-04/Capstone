@@ -130,13 +130,13 @@ def generate_parent_learning_insights(
 
     genai.configure(api_key=key)
 
-    # US 10.3 (Task T10.3.3): Đọc parent_insight_model động từ SystemConfigService
-    try:
-        from services.system_config_service import get_system_settings
-        sys_config = get_system_settings()
-        model_name = sys_config.get("parent_insight_model") or os.getenv("GEMINI_INSIGHT_MODEL") or os.getenv("GEMINI_MODEL", "gemini-3.5-flash")
-    except Exception:
-        model_name = os.getenv("GEMINI_INSIGHT_MODEL") or os.getenv("GEMINI_MODEL", "gemini-3.5-flash")
+    # US 10.3 (Task T10.3.3): Đọc parent_insight_model và backup_model động từ SystemConfigService
+    from agents.gemini_failover import invoke_with_backup, resolve_agent_models
+    model_name, backup_model = resolve_agent_models(
+        config_key="parent_insight_model",
+        env_var="GEMINI_INSIGHT_MODEL",
+        default_primary="gemini-3.5-flash",
+    )
     
     generation_config = {
         "temperature": 0.25,
@@ -156,14 +156,14 @@ def generate_parent_learning_insights(
         topic_breakdown=topic_breakdown,
     )
 
-    try:
+    def _call_insights_model(target_model: str):
         model = genai.GenerativeModel(
-            model_name=model_name,
+            model_name=target_model,
             system_instruction=PARENT_INSIGHTS_SYSTEM_INSTRUCTION,
             generation_config=generation_config,
         )
         from middleware.gemini_telemetry import generate_with_telemetry
-        response = generate_with_telemetry(model, prompt_content, model_name, "ParentReport")
+        response = generate_with_telemetry(model, prompt_content, target_model, "ParentReport")
         raw_text = response.text.strip()
 
         # Dọn dẹp markdown nếu có
@@ -174,10 +174,13 @@ def generate_parent_learning_insights(
         raw_text = raw_text.strip()
 
         result_dict = json.loads(raw_text)
-        
+
         # Xác thực cấu trúc dữ liệu trước khi trả về
         validated_report = AiInsightReportResponse.model_validate(result_dict)
         return validated_report.model_dump()
+
+    try:
+        return invoke_with_backup(model_name, backup_model, "ParentReport", _call_insights_model)
     except Exception as e:
         print(f"[Cảnh báo AI Insights] Lỗi khi gọi Gemini sinh nhận xét sư phạm: {e}")
         fallback_data = _fallback_insights(

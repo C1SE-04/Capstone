@@ -7,10 +7,11 @@ from schemas import AiDiagnosisData
 
 
 def test_service_initialization():
-    """Kiểm tra khởi tạo ErrorDiagnosisService đọc đúng model từ config."""
-    service = ErrorDiagnosisService(db=None)
+    """Kiểm tra khởi tạo ErrorDiagnosisService đọc đúng model từ config mặc định."""
+    with patch("services.error_diagnosis_service.get_system_settings", side_effect=RuntimeError("offline")):
+        service = ErrorDiagnosisService(db=None)
     assert service.primary_model == "gemini-3.5-flash"
-    assert service.backup_model == "gemini-3.5-flash-lite"
+    assert service.backup_model == "gemini-3.8-flash"
 
 
 def test_service_extract_error_dict_none():
@@ -54,7 +55,8 @@ def test_service_diagnose_success_mocked():
 
 def test_service_timeout_failover_to_backup():
     """Kiểm tra khi Primary Model bị Timeout -> tự động chuyển mạch sang Backup Model."""
-    service = ErrorDiagnosisService(db=None)
+    with patch("services.error_diagnosis_service.get_system_settings", side_effect=RuntimeError("offline")):
+        service = ErrorDiagnosisService(db=None)
     backup_mock_json = """
     {
       "root_cause": "Chẩn đoán thành công bởi Backup Model",
@@ -64,7 +66,7 @@ def test_service_timeout_failover_to_backup():
       "file_path": null,
       "line_number": null,
       "confidence_score": 0.8,
-      "model_used": "gemini-3.5-flash-lite"
+      "model_used": "gemini-3.8-flash"
     }
     """
 
@@ -81,7 +83,7 @@ def test_service_timeout_failover_to_backup():
 
         assert isinstance(result, AiDiagnosisData)
         assert result.root_cause == "Chẩn đoán thành công bởi Backup Model"
-        assert result.model_used == "gemini-3.5-flash-lite"
+        assert result.model_used == "gemini-3.8-flash"
 
 
 def test_service_auth_error_skip_backup():

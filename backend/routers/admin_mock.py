@@ -41,8 +41,8 @@ admin_router = APIRouter(
 # ==============================================================================
 
 MOCK_SETTINGS = {
-    "model_name": "gemini-3.8-flash",
-    "backup_model": "gemini-3.5-flash-lite",
+    "model_name": "gemini-3.5-flash-lite",
+    "backup_model": "gemini-3.8-flash",
     "temperature": 0.4,
     "max_output_tokens": 1024,
     "safety_threshold": "BLOCK_MEDIUM_AND_ABOVE",

@@ -138,8 +138,8 @@ const DEFAULT_SETTINGS: SystemSettingsState = {
   parent_insight_model: "gemini-3.5-flash",
   classifier_model: "gemini-3.1-flash-lite",
   email_model: "gemini-3.1-flash-lite",
-  flashcard_model: "gemini-3.5-flash-lite",
-  backup_model: "gemini-3.5-flash-lite",
+  flashcard_model: "gemini-3.5-flash",
+  backup_model: "gemini-3.8-flash",
   temperature: 0.35,
   top_p: 0.90,
   max_output_tokens: 512,
@@ -164,25 +164,25 @@ const INITIAL_CURATED_MODELS: ModelOption[] = [
     id: "gemini-3.5-flash-lite",
     name: "gemini-3.5-flash-lite",
     display_name: "Gemini 3.5 Flash-Lite (Khuyên Dùng)",
-    description: "Trọng lượng nhẹ, phản hồi tức thì (~0.2s), tối ưu Chat Socratic, Flashcard & Dự phòng",
+    description: "Trọng lượng nhẹ, phản hồi tức thì (~0.2s), dành riêng cho Chat Socratic Chính để giữ trọn hạn mức quota",
     speed: "Cực nhanh (~0.2s)",
-    recommended_for: "Chat Socratic Chính & Dự Phòng (primary_model, backup_model)",
+    recommended_for: "Chat Socratic Chính (primary_model)",
   },
   {
     id: "gemini-3.8-flash",
     name: "gemini-3.8-flash",
-    display_name: "Gemini 3.8 Flash",
-    description: "Tối ưu sâu phương pháp Socratic, đo lường nhận thức và đọc ảnh đề bài",
+    display_name: "Gemini 3.8 Flash (Dự Phòng Chung)",
+    description: "Thế hệ mới nhất, mạnh mẽ và ổn định, làm trạm dự phòng (failover) chung cho toàn bộ các phân hệ",
     speed: "Siêu tốc (~0.3s)",
-    recommended_for: "Chat Socratic Nâng Cao",
+    recommended_for: "Dự Phòng Khẩn Cấp Toàn Hệ Thống (backup_model)",
   },
   {
     id: "gemini-3.5-flash",
     name: "gemini-3.5-flash",
     display_name: "Gemini 3.5 Flash",
-    description: "Cân bằng hoàn hảo tốc độ và phân tích tổng hợp lịch sử học tập dài hạn",
+    description: "Cân bằng hoàn hảo tốc độ và phân tích sâu báo cáo học tập & rút trích công thức KaTeX",
     speed: "Rất nhanh (~0.4s)",
-    recommended_for: "Báo Cáo Phụ Huynh & Chẩn Đoán Lỗi RCA (parent_insight_model)",
+    recommended_for: "Báo Cáo Phụ Huynh, Flashcard & Chẩn Đoán Lỗi RCA (parent_insight_model, flashcard_model)",
   },
   {
     id: "gemini-3.1-flash-lite",
@@ -358,8 +358,8 @@ export default function AdminSettingsPage() {
           parent_insight_model: data.parent_insight_model || "gemini-3.5-flash",
           classifier_model: data.classifier_model || "gemini-3.1-flash-lite",
           email_model: data.email_model || "gemini-3.1-flash-lite",
-          flashcard_model: data.flashcard_model || "gemini-3.5-flash-lite",
-          backup_model: data.backup_model || "gemini-3.5-flash-lite",
+          flashcard_model: data.flashcard_model || "gemini-3.5-flash",
+          backup_model: data.backup_model || "gemini-3.8-flash",
           temperature: typeof data.temperature === "number" ? data.temperature : 0.35,
           top_p: typeof data.top_p === "number" ? data.top_p : 0.90,
           max_output_tokens: data.max_output_tokens || 512,
@@ -580,8 +580,8 @@ export default function AdminSettingsPage() {
       parent_insight_model: "gemini-3.5-flash",
       classifier_model: "gemini-3.1-flash-lite",
       email_model: "gemini-3.1-flash-lite",
-      flashcard_model: "gemini-3.5-flash-lite",
-      backup_model: "gemini-3.5-flash-lite",
+      flashcard_model: "gemini-3.5-flash",
+      backup_model: "gemini-3.8-flash",
     }));
     // Dọn sạch danh sách dropdown về danh mục 4 model chuẩn tinh hoa
     setAvailableModels(INITIAL_CURATED_MODELS);
@@ -973,7 +973,7 @@ export default function AdminSettingsPage() {
                 ))}
               </select>
               <p className="text-[11px] text-[#7A3E04] leading-relaxed">
-                🎯 Khuyến nghị: <strong className="text-[#8C4905]">gemini-3.5-flash-lite</strong> — Phản hồi siêu tốc, tối ưu sư phạm gợi mở từng bước, không giải bài hộ.
+                🎯 Khuyến nghị: <strong className="text-[#8C4905]">gemini-3.5-flash-lite</strong> — Dùng riêng cho Chat Socratic chính để giữ trọn quota và phản hồi siêu tốc.
               </p>
             </div>
 
@@ -1108,7 +1108,7 @@ export default function AdminSettingsPage() {
                 ))}
               </select>
               <p className="text-[11px] text-[#7A3E04] leading-relaxed">
-                🎯 Khuyến nghị: <strong className="text-[#8C4905]">gemini-3.5-flash-lite</strong> — Trích lọc công thức then chốt chuẩn KaTeX.
+                🎯 Khuyến nghị: <strong className="text-[#8C4905]">gemini-3.5-flash</strong> — Trích lọc công thức then chốt chuẩn KaTeX, tách tải khỏi Chat chính.
               </p>
             </div>
 
@@ -1141,7 +1141,7 @@ export default function AdminSettingsPage() {
                 ))}
               </select>
               <p className="text-[11px] text-[#7A3E04] leading-relaxed">
-                🎯 Khuyến nghị: <strong className="text-[#8C4905]">gemini-3.5-flash-lite</strong> — Tự động tiếp quản khi trạm chính gặp sự cố quota.
+                🎯 Khuyến nghị: <strong className="text-[#8C4905]">gemini-3.8-flash</strong> — Trạm dự phòng chung tự động tiếp quản khi các phân hệ gặp sự cố hoặc quá tải.
               </p>
             </div>
           </div>

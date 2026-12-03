@@ -809,12 +809,12 @@ class SystemSettings(Base):
     id = Column(String(32), primary_key=True, default="current", server_default="current")
 
     # 6 Cột Model AI mới cho 6 phân hệ (Tab 1 Model Gateway)
-    primary_model = Column(String(64), nullable=False, default="gemini-3.8-flash", server_default="gemini-3.8-flash")
+    primary_model = Column(String(64), nullable=False, default="gemini-3.5-flash-lite", server_default="gemini-3.5-flash-lite")
     parent_insight_model = Column(String(64), nullable=False, default="gemini-3.5-flash", server_default="gemini-3.5-flash")
     classifier_model = Column(String(64), nullable=False, default="gemini-3.1-flash-lite", server_default="gemini-3.1-flash-lite")
     email_model = Column(String(64), nullable=False, default="gemini-3.1-flash-lite", server_default="gemini-3.1-flash-lite")
-    flashcard_model = Column(String(64), nullable=False, default="gemini-3.5-flash-lite", server_default="gemini-3.5-flash-lite")
-    backup_model = Column(String(64), nullable=False, default="gemini-3.5-flash-lite", server_default="gemini-3.5-flash-lite")
+    flashcard_model = Column(String(64), nullable=False, default="gemini-3.5-flash", server_default="gemini-3.5-flash")
+    backup_model = Column(String(64), nullable=False, default="gemini-3.8-flash", server_default="gemini-3.8-flash")
 
     # Tham số sinh văn bản (Generation Config)
     temperature = Column(Numeric(3, 2), nullable=False, default=0.35, server_default="0.35")

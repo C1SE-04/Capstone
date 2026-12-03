@@ -99,12 +99,12 @@ MODEL_PRICING: Dict[str, Dict[str, float]] = {
 def _get_configured_models() -> Dict[str, str]:
     """Đọc 6 model phân hệ đang cấu hình từ SystemConfigService (US 10.3)."""
     defaults = {
-        "primary_model": "gemini-3.8-flash",
+        "primary_model": "gemini-3.5-flash-lite",
         "classifier_model": "gemini-3.1-flash-lite",
-        "flashcard_model": "gemini-3.5-flash-lite",
+        "flashcard_model": "gemini-3.5-flash",
         "parent_insight_model": "gemini-3.5-flash",
         "email_model": "gemini-3.1-flash-lite",
-        "backup_model": "gemini-3.5-flash-lite",
+        "backup_model": "gemini-3.8-flash",
     }
     try:
         from services.system_config_service import get_system_settings

@@ -283,43 +283,52 @@ Chỉ trả về JSON thuần túy theo cấu trúc:
 
     try:
         genai.configure(api_key=key)
-        model_name = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
-        model = genai.GenerativeModel(
-            model_name=model_name,
-            generation_config={"temperature": 0.1, "response_mime_type": "application/json"}
+        from agents.gemini_failover import invoke_with_backup, resolve_agent_models
+        model_name, backup_model = resolve_agent_models(
+            config_key="classifier_model",
+            env_var="GEMINI_CLASSIFIER_MODEL",
+            default_primary="gemini-3.1-flash-lite",
         )
 
-        from middleware.gemini_telemetry import generate_with_telemetry
-        response = generate_with_telemetry(model, prompt, model_name, "Classifier")
-        raw_text = response.text.strip()
+        def _call_title_model(target_model: str):
+            model = genai.GenerativeModel(
+                model_name=target_model,
+                generation_config={"temperature": 0.1, "response_mime_type": "application/json"}
+            )
 
-        # Làm sạch markdown nếu có
-        if raw_text.startswith("```json"):
-            raw_text = raw_text[7:]
-        if raw_text.endswith("```"):
-            raw_text = raw_text[:-3]
-        raw_text = raw_text.strip()
+            from middleware.gemini_telemetry import generate_with_telemetry
+            response = generate_with_telemetry(model, prompt, target_model, "Classifier")
+            raw_text = response.text.strip()
 
-        data = json.loads(raw_text)
+            # Làm sạch markdown nếu có
+            if raw_text.startswith("```json"):
+                raw_text = raw_text[7:]
+            if raw_text.endswith("```"):
+                raw_text = raw_text[:-3]
+            raw_text = raw_text.strip()
 
-        resolved_grade = int(data.get("grade", grade or 5))
-        resolved_grade = max(4, min(9, resolved_grade))
-        topic = data.get("topic", "Toán trọng tâm").strip()
-        subtopic = data.get("subtopic_type", "Luyện tập bài toán").strip()
+            data = json.loads(raw_text)
 
-        # Đảm bảo format chuẩn bắt buộc: [Lớp X] [Chủ đề] – [Dạng toán]
-        title = data.get("friendly_parent_title", "").strip()
-        if not re.match(r"^\[Lớp \d\] .+ – .+$", title):
-            title = f"[Lớp {resolved_grade}] {topic} – {subtopic}"
+            resolved_grade = int(data.get("grade", grade or 5))
+            resolved_grade = max(4, min(9, resolved_grade))
+            topic = data.get("topic", "Toán trọng tâm").strip()
+            subtopic = data.get("subtopic_type", "Luyện tập bài toán").strip()
 
-        return ProblemTitleResult(
-            friendly_parent_title=title,
-            grade=resolved_grade,
-            topic=topic,
-            subtopic_type=subtopic,
-            short_summary=data.get("short_summary"),
-            is_fallback=False
-        )
+            # Đảm bảo format chuẩn bắt buộc: [Lớp X] [Chủ đề] – [Dạng toán]
+            title = data.get("friendly_parent_title", "").strip()
+            if not re.match(r"^\[Lớp \d\] .+ – .+$", title):
+                title = f"[Lớp {resolved_grade}] {topic} – {subtopic}"
+
+            return ProblemTitleResult(
+                friendly_parent_title=title,
+                grade=resolved_grade,
+                topic=topic,
+                subtopic_type=subtopic,
+                short_summary=data.get("short_summary"),
+                is_fallback=False
+            )
+
+        return invoke_with_backup(model_name, backup_model, "Classifier", _call_title_model)
 
     except Exception as e:
         print(f"[Cảnh báo Problem Title Generator] Lỗi khi gọi Gemini: {e}")

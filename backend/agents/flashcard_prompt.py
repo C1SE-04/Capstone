@@ -65,13 +65,13 @@ def generate_flashcard_content(
 
     genai.configure(api_key=key)
 
-    # US 10.3 (Task T10.3.3): Đọc flashcard_model động từ SystemConfigService
-    try:
-        from services.system_config_service import get_system_settings
-        sys_config = get_system_settings()
-        model_name = sys_config.get("flashcard_model") or os.getenv("GEMINI_FLASHCARD_MODEL") or os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
-    except Exception:
-        model_name = os.getenv("GEMINI_FLASHCARD_MODEL") or os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+    # US 10.3 (Task T10.3.3): Đọc flashcard_model và backup_model động từ SystemConfigService
+    from agents.gemini_failover import invoke_with_backup, resolve_agent_models
+    model_name, backup_model = resolve_agent_models(
+        config_key="flashcard_model",
+        env_var="GEMINI_FLASHCARD_MODEL",
+        default_primary="gemini-3.5-flash",
+    )
 
     formatted_chat = _format_chat_for_flashcard(messages)
 
@@ -91,14 +91,14 @@ Chỉ trả về JSON thuần túy theo cấu trúc:
 }}
 """
 
-    try:
+    def _call_flashcard_model(target_model: str):
         model = genai.GenerativeModel(
-            model_name=model_name,
+            model_name=target_model,
             system_instruction=FLASHCARD_EXTRACTION_SYSTEM_INSTRUCTION,
             generation_config={"temperature": 0.2, "response_mime_type": "application/json"}
         )
         from middleware.gemini_telemetry import generate_with_telemetry
-        response = generate_with_telemetry(model, prompt, model_name, "Flashcard")
+        response = generate_with_telemetry(model, prompt, target_model, "Flashcard")
         raw_text = response.text.strip()
 
         if raw_text.startswith("```json"):
@@ -113,6 +113,8 @@ Chỉ trả về JSON thuần túy theo cấu trúc:
         validated = FlashcardContent.model_validate(result_dict)
         return validated
 
+    try:
+        return invoke_with_backup(model_name, backup_model, "Flashcard", _call_flashcard_model)
     except Exception as e:
         print(f"[Cảnh báo Flashcard Extraction] Lỗi khi gọi Gemini: {e}")
         first_user_msg = next((m.get("content", "") for m in messages if m.get("sender_type") == "USER"), "Bài toán")
