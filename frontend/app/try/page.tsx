@@ -403,9 +403,11 @@ export default function TryPage() {
   };
 
   return (
-    <div className="min-h-screen bg-[#F7ECE1] font-sans flex flex-col">
-      {/* ── Header ── */}
-      <header className="w-full px-6 py-4 flex items-center justify-between border-b border-[#C1762A]/10 bg-[#F7ECE1]/80 backdrop-blur-sm sticky top-0 z-10">
+    <div className="h-screen supports-[height:100dvh]:h-dvh bg-[#F7ECE1] font-sans flex flex-col overflow-hidden">
+      {/* ── Fixed Top Bar: Header + Grade Selector ── */}
+      <div className="shrink-0 z-10 bg-[#F7ECE1]/90 backdrop-blur-sm border-b border-[#C1762A]/10">
+        {/* ── Header ── */}
+        <header className="w-full px-6 py-4 flex items-center justify-between border-b border-[#C1762A]/10">
         {/* Quay lại Trang chủ & Logo */}
         <Link
           href="/"
@@ -438,10 +440,10 @@ export default function TryPage() {
         >
           Đăng nhập →
         </button>
-      </header>
+        </header>
 
-      {/* ── Grade Selector (Lớp 4 - Lớp 9) ── */}
-      <div className="w-full bg-[#F7ECE1]/90 border-b border-[#C1762A]/10 px-4 py-2">
+        {/* ── Grade Selector (Lớp 4 - Lớp 9) ── */}
+        <div className="w-full px-4 py-2">
         <div
           className="max-w-2xl mx-auto flex flex-wrap items-center justify-center gap-1.5"
           role="group"
@@ -466,11 +468,13 @@ export default function TryPage() {
               Lớp {grade}
             </button>
           ))}
+          </div>
         </div>
       </div>
 
-      {/* ── Chat area ── */}
-      <div className="flex-1 overflow-y-auto px-4 py-6 max-w-2xl w-full mx-auto flex flex-col gap-4">
+      {/* ── Chat area (Scroll nội bộ, giữ thanh trên và ô nhập cố định) ── */}
+      <div className="flex-1 min-h-0 w-full overflow-y-auto">
+        <div className="px-4 py-6 max-w-2xl w-full mx-auto flex flex-col gap-4">
         {messages.map((msg) => (
           <div
             key={msg.id}
@@ -541,11 +545,12 @@ export default function TryPage() {
           </div>
         )}
         <div ref={messagesEndRef} />
+        </div>
       </div>
 
       {/* Suggestions (chỉ hiện khi mới vào và chưa hết lượt) */}
       {messages.length <= 1 && !isTrialExpired && (
-        <div className="flex flex-wrap justify-center gap-2 px-4 pb-2 max-w-2xl mx-auto w-full">
+        <div className="shrink-0 flex flex-wrap justify-center gap-2 px-4 pb-2 max-w-2xl mx-auto w-full">
           {SUGGESTIONS.map((s) => (
             <button
               key={s}
@@ -560,7 +565,7 @@ export default function TryPage() {
       )}
 
       {/* ── Input bar ── */}
-      <div className="w-full max-w-2xl mx-auto px-4 pb-6 pt-2">
+      <div className="shrink-0 w-full max-w-2xl mx-auto px-4 pb-6 pt-2">
         {/* Banner cảnh báo hết hạn dùng thử */}
         {isTrialExpired && (
           <div className="mb-3 px-4 py-2.5 bg-amber-50 border border-[#F1CCA6] rounded-2xl flex items-center justify-between text-xs text-[#8C4905] animate-in fade-in shadow-sm">
