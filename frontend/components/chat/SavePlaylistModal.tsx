@@ -101,8 +101,9 @@ export function SavePlaylistModal({
           });
           if (res.ok && isMounted) {
             const data = await res.json();
-            if (data.friendly_title) {
-              setProblemTitle(data.friendly_title);
+            const suggestedTitle = data.friendly_parent_title || data.friendly_title;
+            if (suggestedTitle) {
+              setProblemTitle(suggestedTitle);
             }
           }
         } catch {

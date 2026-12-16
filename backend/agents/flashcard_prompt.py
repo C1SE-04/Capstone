@@ -61,9 +61,9 @@ def generate_flashcard_content(
     key = api_key or os.getenv("GEMINI_API_KEY")
     if not key:
         first_user_msg = next((m.get("content", "") for m in messages if m.get("sender_type") == "USER"), "Bài toán")
-        return _fallback_flashcard(problem_text=first_user_msg)
+        return _fallback_flashcard(problem_text=first_user_msg, messages=messages)
 
-    genai.configure(api_key=key)
+    genai.configure(api_key=key, transport="rest")
 
     # US 10.3 (Task T10.3.3): Đọc flashcard_model và backup_model động từ SystemConfigService
     from agents.gemini_failover import invoke_with_backup, resolve_agent_models
@@ -98,7 +98,9 @@ Chỉ trả về JSON thuần túy theo cấu trúc:
             generation_config={"temperature": 0.2, "response_mime_type": "application/json"}
         )
         from middleware.gemini_telemetry import generate_with_telemetry
-        response = generate_with_telemetry(model, prompt, target_model, "Flashcard")
+        response = generate_with_telemetry(
+            model, prompt, target_model, "Flashcard", request_options={"timeout": 12, "retry": None}
+        )
         raw_text = response.text.strip()
 
         if raw_text.startswith("```json"):
@@ -118,15 +120,58 @@ Chỉ trả về JSON thuần túy theo cấu trúc:
     except Exception as e:
         print(f"[Cảnh báo Flashcard Extraction] Lỗi khi gọi Gemini: {e}")
         first_user_msg = next((m.get("content", "") for m in messages if m.get("sender_type") == "USER"), "Bài toán")
-        return _fallback_flashcard(problem_text=first_user_msg, reason=str(e))
+        return _fallback_flashcard(problem_text=first_user_msg, reason=str(e), messages=messages)
 
 
-def _fallback_flashcard(problem_text: str, reason: str = "") -> FlashcardContent:
-    """Hàm dự phòng an toàn khi mất mạng hoặc quota Gemini gặp sự cố."""
+def _fallback_flashcard(
+    problem_text: str,
+    reason: str = "",
+    messages: Optional[List[Dict[str, Any]]] = None,
+) -> FlashcardContent:
+    """Hàm dự phòng an toàn khi mất mạng hoặc quota Gemini gặp sự cố (tự bóc Đề bài & Đáp số từ đoạn chat nếu có)."""
+    import re
+
+    resolved_problem = problem_text
+    resolved_answer = "Đã hoàn thành"
+
+    if messages:
+        # 1. Nếu câu đầu của học sinh chỉ là lời nhắn ngắn kèm ảnh (VD: "giải bài này"),
+        # lấy biểu thức toán học mà thầy AI đã đọc từ ảnh ở tin nhắn AGENT_TUTOR đầu tiên
+        if not re.search(r"[\d=+\-*/^]", resolved_problem or ""):
+            for m in messages:
+                if m.get("sender_type") == "AGENT_TUTOR":
+                    ai_txt = (m.get("content") or "").strip()
+                    math_m = re.search(r"(\$\$[\s\S]+?\$\$|\$[^$\n]+?\$)", ai_txt)
+                    if math_m and "\\square" not in math_m.group(1):
+                        resolved_problem = f"Tìm lời giải cho bài toán: {math_m.group(1)}"
+                        break
+
+        # 2. Quét ngược tin nhắn cuối để bóc đáp số chốt (VD: x &= 3, x = 3, Đáp số: 5/6)
+        for m in reversed(messages):
+            txt = (m.get("content") or "").strip()
+            if not txt:
+                continue
+            # Ưu tiên dòng cuối trong khối aligned của Mẫu trình bày hoàn chỉnh
+            aligned_m = re.findall(r"([a-zA-Z]\s*&?=\s*[-+±]?\s*[\d.,/\\a-zA-Z{}^ ]+)", txt)
+            if aligned_m and m.get("sender_type") == "AGENT_TUTOR":
+                cand = aligned_m[-1].replace("&=", "=").replace("\\\\", "").strip().rstrip(".,;")
+                if "\\square" not in cand and len(cand) <= 40:
+                    resolved_answer = f"${cand}$" if not cand.startswith("$") else cand
+                    break
+            ans_m = re.search(
+                r"(?:đáp\s*số|đáp\s*án|kết\s*quả|nghiệm)(?:\s*(?:chốt|cuối|là))?\s*[:=]?\s*(\$[^$\n]+\$|[a-zA-Z]\s*=\s*[-+±]?\d+(?:[.,/]\d+)?|[-+±]?\d+(?:[.,/]\d+)?)",
+                txt,
+                re.IGNORECASE,
+            )
+            if ans_m and m.get("sender_type") == "AGENT_TUTOR":
+                cand = ans_m.group(1).strip().rstrip(".,;!")
+                resolved_answer = cand
+                break
+
     return FlashcardContent(
-        problem_statement=problem_text,
+        problem_statement=resolved_problem,
         key_takeaway="Đọc kỹ đề bài, tóm tắt các đại lượng đã biết và áp dụng đúng công thức tương ứng.",
-        final_answer="Đã hoàn thành",
+        final_answer=resolved_answer,
         topic_tag="Toán tổng hợp",
         is_fallback=True
     )

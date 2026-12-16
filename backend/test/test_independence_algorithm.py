@@ -34,20 +34,24 @@ class TestIndependenceAlgorithm(unittest.TestCase):
 
     def test_acceptance_criteria_ac2(self):
         """
-        AC2 trong content_sprint.md:
-        Dùng 2 hints + bấm 'Chưa hiểu' 3 lần:
-        100 - (2 * 5) - (3 * 10) = 100 - 10 - 30 = 60 điểm (Tự lập tốt).
+        Dùng 2 hints + bấm 'Chưa hiểu' 3 lần (R3: -5đ/lần Chưa hiểu):
+        100 - (2 * 5) - (3 * 5) = 100 - 10 - 15 = 75 điểm (Tự lập tốt).
         """
         res = evaluate_independence(hints_used=2, not_understood_count=3, solving_time_seconds=400)
-        self.assertEqual(res.score, 60)
+        self.assertEqual(res.score, 75)
         self.assertEqual(res.hint_penalty, 10)
-        self.assertEqual(res.struggle_penalty, 30)
+        self.assertEqual(res.struggle_penalty, 15)
+        self.assertEqual(res.reveal_penalty, 0)
+        self.assertFalse(res.is_reveal)
         self.assertIn("Tự lập tốt", res.level)
 
     def test_many_struggles_need_support(self):
-        """Dùng 2 hints + bấm 'Chưa hiểu' 7 lần: 100 - 10 - 70 = 20 -> bảo toàn sàn tối thiểu 30đ (US 9.2)."""
+        """Dùng 2 hints + bấm 'Chưa hiểu' 7 lần (>=5 lần kích hoạt reveal -40đ): 100 - 10 - 35 - 40 = 15 -> sàn 30đ (US 9.2)."""
         res = evaluate_independence(hints_used=2, not_understood_count=7, solving_time_seconds=400)
         self.assertEqual(res.score, 30)
+        self.assertEqual(res.struggle_penalty, 35)
+        self.assertEqual(res.reveal_penalty, 40)
+        self.assertTrue(res.is_reveal)
         self.assertIn("Cần thêm hỗ trợ", res.level)
 
     def test_floor_score_limit(self):
@@ -76,8 +80,8 @@ class TestIndependenceAlgorithm(unittest.TestCase):
         self.assertIn("score", data)
         self.assertIn("level", data)
         self.assertIn("penalties", data)
-        # 100 - 5 - 10 = 85
-        self.assertEqual(data["score"], 85)
+        # 100 - 5 (hint) - 5 (not_understood) = 90
+        self.assertEqual(data["score"], 90)
 
 
 if __name__ == "__main__":

@@ -99,23 +99,25 @@ async def chat_with_orchestrator(
         student_user_id = existing_session.user_id or "anonymous-student"
 
         # ── 1. TASK #359 (T11.1.2): SOCRATIC COOL-DOWN (Tối thiểu 5s từ khi AI trả lời xong) ──
-        is_cool, retry_after, delta_t = await RateLimiterService.check_socratic_cooldown(
-            redis_client=redis,
-            session_id=request.session_id,
-            cooldown_seconds=5.0,
-        )
-        if not is_cool:
-            raise RateLimiterService.create_429_exception(
-                reason="SOCRATIC_COOL_DOWN",
-                message=(
-                    "Thầy Socratic nhận thấy em đang gửi câu hỏi rất nhanh. "
-                    "Hãy dành ít nhất 5 giây để quan sát hình vẽ và đọc kỹ gợi ý của thầy trước khi hỏi tiếp nhé!"
-                ),
-                limit=1,
-                remaining=0,
-                retry_after=retry_after,
-                reset_at=int(time.time() + retry_after),
+        # Bỏ qua riêng Socratic cool-down cho hidden prompts "Chưa hiểu" (vẫn giữ STUDENT_LIMIT & GLOBAL_SYSTEM_LIMIT)
+        if not orchestrator_bridge._is_hidden_comprehension_prompt(request.prompt):
+            is_cool, retry_after, delta_t = await RateLimiterService.check_socratic_cooldown(
+                redis_client=redis,
+                session_id=request.session_id,
+                cooldown_seconds=5.0,
             )
+            if not is_cool:
+                raise RateLimiterService.create_429_exception(
+                    reason="SOCRATIC_COOL_DOWN",
+                    message=(
+                        "Thầy Socratic nhận thấy em đang gửi câu hỏi rất nhanh. "
+                        "Hãy dành ít nhất 5 giây để quan sát hình vẽ và đọc kỹ gợi ý của thầy trước khi hỏi tiếp nhé!"
+                    ),
+                    limit=1,
+                    remaining=0,
+                    retry_after=retry_after,
+                    reset_at=int(time.time() + retry_after),
+                )
 
         # ── 2. TASK #358 (T11.1.1): DYNAMIC STUDENT RATE LIMIT THEO ADMIN SETTINGS ──
         sys_settings = system_config_service.get_system_settings(db)
@@ -223,22 +225,15 @@ def submit_comprehension_feedback(
     req: schemas.ComprehensionRequest,
     db: Session = Depends(get_db)
 ):
-    import models as _models
-    stats = db.query(_models.SessionStats).filter(
-        _models.SessionStats.session_id == req.session_id
-    ).first()
-    
-    if not stats:
-        # Nếu chưa có thì tạo mới
-        stats = _models.SessionStats(session_id=req.session_id)
-        db.add(stats)
-        
+    stats = orchestrator_bridge.get_or_create_session_stats(db, req.session_id)
+
     independence_data = None
     deduplication_data = None
     if req.understood:
-        # Task #160 & US 8.1 (T8.2): Tính điểm tự lực, kiểm tra hash đề bài & chặn cộng dồn bài lặp
+        # Task #160 & US 8.1 (T8.2) & R1-R5: Tính điểm tự lực, reset đồng bộ SessionStats trong save_independence_score
         from routers.independence import save_independence_score
         record = save_independence_score(db=db, session_id=req.session_id)
+        db.refresh(stats)
         independence_data = {
             "id": record.id,
             "score": record.score,
@@ -253,30 +248,31 @@ def submit_comprehension_feedback(
             "repeat_count": getattr(record, "repeat_count", 1),
             "max_score": getattr(record, "max_score", 100),
             "repeat_warning": getattr(record, "repeat_warning", None),
+            # R2, R3, R5: Chi tiết trừ điểm thời gian, từng bước và reveal
+            "solving_time_seconds": getattr(record, "solving_time_seconds", 0),
+            "time_penalty": getattr(record, "time_penalty", 0),
+            "step_penalty": getattr(record, "step_penalty", 0),
+            "reveal_penalty": getattr(record, "reveal_penalty", 0),
+            "is_reveal": getattr(record, "is_reveal", False),
         }
         deduplication_data = {
             "category": record.category,
             "is_duplicate": record.is_duplicate,
             "gentle_reminder": record.gentle_reminder
         }
-        stats.consecutive_wrong_count = 0
-        stats.hint_count = 0
     else:
-        stats.not_understood_count += 1
-        
-    db.commit()
-    db.refresh(stats)
-    
+        stats.not_understood_count = (stats.not_understood_count or 0) + 1
+        if stats.not_understood_count >= 5:
+            stats.last_teaching_mode = "reveal"
+        db.commit()
+        db.refresh(stats)
+
     return {
         "status": "success",
         "message": "Feedback recorded",
         "independence": independence_data,
         "deduplication": deduplication_data,
-        "stats": {
-            "consecutive_wrong_count": stats.consecutive_wrong_count,
-            "hint_count": stats.hint_count,
-            "not_understood_count": stats.not_understood_count
-        }
+        "stats": orchestrator_bridge._serialize_stats(stats),
     }
 
 
@@ -292,7 +288,11 @@ def get_session_stats(session_id: str, db: Session = Depends(get_db)):
             session_id=session_id,
             consecutive_wrong_count=0,
             hint_count=0,
-            not_understood_count=0
+            not_understood_count=0,
+            step_wrong_count=0,
+            accumulated_step_penalty=0,
+            last_teaching_mode="socratic",
+            problem_started_at=None,
         )
         
     return stats

@@ -704,6 +704,11 @@ export default function NotebookPage() {
                     bookmark={bm}
                     onOpenChat={handleOpenChat}
                     onDelete={handleDeleteBookmark}
+                    onUpdated={(updated) =>
+                      setBookmarks((prev) =>
+                        prev.map((item) => (item.id === updated.id ? updated : item))
+                      )
+                    }
                   />
                 ))}
               </div>

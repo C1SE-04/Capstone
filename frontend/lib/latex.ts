@@ -291,12 +291,15 @@ export function preprocessLaTeX(content: string): string {
     (_, equation) => `$${equation.trim()}$`
   );
 
-  // 4. Chuẩn hóa display math $$...$$ đứng độc lập / riêng dòng:
-  // Đảm bảo luôn có dòng trống \n\n bao bọc để remark-math bắt buộc render block display
+  // 4. Chuẩn hóa display math $$...$$ đứng độc lập trên dòng (kể cả nhiều dòng $$...$$ liên tiếp nhau
+  // hoặc khối $$ nhiều dòng như \begin{aligned}...\end{aligned}):
+  // Dùng ^ và $ với cờ /gm (zero-width, không nuốt \n liền kề) để không bỏ sót dòng chẵn (2, 4, 6...),
+  // đồng thời cấm $$ bên trong bằng negative lookahead để không nuốt chữ ở dòng kiểu "$$a$$ và $$b$$".
   protectedContent = protectedContent.replace(
-    /(?:^|\n)\s*\$\$\s*([\s\S]*?)\s*\$\$\s*(?:\n|$)/g,
+    /^[ \t]*\$\$((?:(?!\$\$)[\s\S])*?)\$\$[ \t]*$/gm,
     (_, equation) => `\n\n$$\n${equation.trim()}\n$$\n\n`
   );
+  protectedContent = protectedContent.replace(/\n{3,}/g, "\n\n");
 
   // 5. Chuẩn hóa $$...$$ xuất hiện giữa dòng văn bản (inline $$) thành $...$ để render inline tự nhiên
   protectedContent = protectedContent.replace(
@@ -314,8 +317,14 @@ export function preprocessLaTeX(content: string): string {
   };
 
   const lines = protectedContent.split("\n");
+  let inDisplayMathBlock = false;
   const processedLines = lines.map((line) => {
-    if (line.trim().startsWith("$$")) return line;
+    const trimmed = line.trim();
+    if (trimmed === "$$") {
+      inDisplayMathBlock = !inDisplayMathBlock;
+      return line;
+    }
+    if (inDisplayMathBlock || trimmed.startsWith("$$")) return line;
 
     let result = "";
     let i = 0;
@@ -413,6 +422,131 @@ export function preprocessLaTeX(content: string): string {
   }
 
   return protectedContent;
+}
+
+export interface MathSegment {
+  type: "text" | "math";
+  value: string;
+  display?: boolean;
+}
+
+/**
+ * Tách tin nhắn người dùng thành các phân đoạn văn bản thuần và công thức LaTeX ($...$, $$...$$).
+ * Dùng cho tin nhắn của học sinh để giữ nguyên 100% ký tự đặc biệt như "-", "+", "*", ">", "#", "1.", "---", "_"
+ * mà không bị trình phân tích Markdown hiểu nhầm thành danh sách rỗng, trích dẫn hay đường kẻ ngang.
+ */
+export function parseMathSegments(content: string): MathSegment[] {
+  const normalized = preprocessLaTeX(content);
+  if (!normalized) return [];
+
+  const segments: MathSegment[] = [];
+  let textBuf = "";
+  let i = 0;
+
+  const pushText = (str: string) => {
+    if (!str) return;
+    if (segments.length > 0 && segments[segments.length - 1].type === "text") {
+      segments[segments.length - 1].value += str;
+    } else {
+      segments.push({ type: "text", value: str });
+    }
+  };
+
+  const flushText = () => {
+    if (textBuf) {
+      pushText(textBuf);
+      textBuf = "";
+    }
+  };
+
+  while (i < normalized.length) {
+    // Escaped dollar: \$ -> hiển thị ký tự $ thuần
+    if (normalized[i] === "\\" && normalized[i + 1] === "$") {
+      textBuf += "$";
+      i += 2;
+      continue;
+    }
+
+    // Display math: $$ ... $$ (có thể trải dài nhiều dòng)
+    if (normalized[i] === "$" && normalized[i + 1] === "$") {
+      let closeIdx = -1;
+      let j = i + 2;
+      while (j < normalized.length) {
+        if (normalized[j] === "\\" && normalized[j + 1] === "$") {
+          j += 2;
+          continue;
+        }
+        if (normalized[j] === "$" && normalized[j + 1] === "$") {
+          closeIdx = j;
+          break;
+        }
+        j++;
+      }
+
+      if (closeIdx !== -1) {
+        const mathBody = normalized.slice(i + 2, closeIdx).trim();
+        if (mathBody.length > 0) {
+          // Bỏ bớt dòng trống thừa ngay trước khối display math (do preprocessLaTeX thêm \n\n)
+          textBuf = textBuf.replace(/\n+$/, "");
+          flushText();
+          segments.push({ type: "math", value: mathBody, display: true });
+          i = closeIdx + 2;
+          // Bỏ bớt dòng trống thừa ngay sau khối display math
+          while (i < normalized.length && normalized[i] === "\n") {
+            i++;
+          }
+          continue;
+        }
+      }
+
+      // Không có $$ đóng hợp lệ hoặc rỗng -> giữ nguyên dạng text
+      textBuf += "$$";
+      i += 2;
+      continue;
+    }
+
+    // Inline math: $ ... $ (chỉ khớp trên cùng một dòng)
+    if (normalized[i] === "$") {
+      let closeIdx = -1;
+      let j = i + 1;
+      while (j < normalized.length && normalized[j] !== "\n") {
+        if (normalized[j] === "\\" && normalized[j + 1] === "$") {
+          j += 2;
+          continue;
+        }
+        if (normalized[j] === "$" && normalized[j + 1] === "$") {
+          j += 2;
+          continue;
+        }
+        if (normalized[j] === "$") {
+          closeIdx = j;
+          break;
+        }
+        j++;
+      }
+
+      if (closeIdx !== -1) {
+        const mathBody = normalized.slice(i + 1, closeIdx).trim();
+        if (mathBody.length > 0) {
+          flushText();
+          segments.push({ type: "math", value: mathBody, display: false });
+          i = closeIdx + 1;
+          continue;
+        }
+      }
+
+      // Dấu $ đơn lẻ không đóng -> giữ nguyên ký tự $
+      textBuf += "$";
+      i += 1;
+      continue;
+    }
+
+    textBuf += normalized[i];
+    i += 1;
+  }
+
+  flushText();
+  return segments;
 }
 
 /**

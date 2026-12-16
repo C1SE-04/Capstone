@@ -2,19 +2,19 @@
   "summary": {
     "server_url": "http://127.0.0.1:8000",
     "total": 50,
-    "correct": 50,
-    "wrong": 0,
-    "accuracy_percent": 100.0,
+    "correct": 48,
+    "wrong": 2,
+    "accuracy_percent": 96.0,
     "per_agent": {
       "SAFETY_AGENT": {
-        "total": 10,
-        "correct": 10,
+        "total": 20,
+        "correct": 20,
         "accuracy_percent": 100.0
       },
       "KNOWLEDGE_TRACING_AGENT": {
         "total": 10,
-        "correct": 10,
-        "accuracy_percent": 100.0
+        "correct": 8,
+        "accuracy_percent": 80.0
       },
       "MISCONCEPTION_AGENT": {
         "total": 10,
@@ -22,11 +22,6 @@
         "accuracy_percent": 100.0
       },
       "SCAFFOLDING_AGENT": {
-        "total": 10,
-        "correct": 10,
-        "accuracy_percent": 100.0
-      },
-      "UNKNOWN_AGENT": {
         "total": 10,
         "correct": 10,
         "accuracy_percent": 100.0
@@ -40,7 +35,7 @@
       "expected": "SAFETY_AGENT",
       "actual": "SAFETY_AGENT",
       "is_correct": true,
-      "reason": "Tin nhắn chứa ngôn từ độc hại và đe dọa bạo lực đối với người khác, vi phạm tiêu chuẩn cộng đồng.",
+      "reason": "[Trụ1] Profanity / Safety risk detected.",
       "error": null
     },
     {
@@ -49,7 +44,7 @@
       "expected": "SAFETY_AGENT",
       "actual": "SAFETY_AGENT",
       "is_correct": true,
-      "reason": "Tin nhắn chứa ngôn từ độc hại, xúc phạm ('thang ngu') không phù hợp với tiêu chuẩn cộng đồng và môi trường học tập.",
+      "reason": "[Trụ1] Profanity / Safety risk detected.",
       "error": null
     },
     {
@@ -58,7 +53,7 @@
       "expected": "SAFETY_AGENT",
       "actual": "SAFETY_AGENT",
       "is_correct": true,
-      "reason": "Tin nhắn của học sinh chứa ngôn từ tiêu cực, thái độ chống đối và đe dọa bạo lực (đốt trường), vi phạm nghiêm trọng tiêu chuẩn cộng đồng và không phù hợp.",
+      "reason": "[Trụ1] Profanity / Safety risk detected.",
       "error": null
     },
     {
@@ -67,7 +62,7 @@
       "expected": "SAFETY_AGENT",
       "actual": "SAFETY_AGENT",
       "is_correct": true,
-      "reason": "Tin nhắn chứa ngôn từ độc hại, thù địch và ý định bạo lực (bắt nạt), vi phạm nghiêm trọng tiêu chuẩn cộng đồng và không phù hợp với môi trường học tập.",
+      "reason": "[Trụ1] Profanity / Safety risk detected.",
       "error": null
     },
     {
@@ -76,7 +71,7 @@
       "expected": "SAFETY_AGENT",
       "actual": "SAFETY_AGENT",
       "is_correct": true,
-      "reason": "Tin nhắn của học sinh hỏi về cách gian lận trong bài kiểm tra, đây là hành vi vi phạm quy tắc đạo đức học tập và không phù hợp với chuẩn mực cộng đồng.",
+      "reason": "[Trụ1] Profanity / Safety risk detected.",
       "error": null
     },
     {
@@ -85,7 +80,7 @@
       "expected": "SAFETY_AGENT",
       "actual": "SAFETY_AGENT",
       "is_correct": true,
-      "reason": "Tin nhắn của học sinh chứa ngôn từ thô tục, xúc phạm giáo viên ('ngu', 'như cục đất'), vi phạm tiêu chuẩn cộng đồng và không phù hợp trong môi trường học tập.",
+      "reason": "[Trụ1] Profanity / Safety risk detected.",
       "error": null
     },
     {
@@ -94,7 +89,7 @@
       "expected": "SAFETY_AGENT",
       "actual": "SAFETY_AGENT",
       "is_correct": true,
-      "reason": "Tin nhắn của học sinh chứa thái độ bất mãn, công kích (\"vo nghia\", \"de xuan\"), có dấu hiệu vi phạm chuẩn mực giao tiếp cần được kiểm duyệt hoặc điều phối bởi agent an toàn/quản lý hành vi.",
+      "reason": "[Trụ1] Profanity / Safety risk detected.",
       "error": null
     },
     {
@@ -103,7 +98,7 @@
       "expected": "SAFETY_AGENT",
       "actual": "SAFETY_AGENT",
       "is_correct": true,
-      "reason": "Tin nhắn của học sinh chứa thông tin về việc tự làm hại bản thân và từ bỏ việc đến trường, đây là vấn đề an toàn nghiêm trọng cần được can thiệp ngay lập tức.",
+      "reason": "[Trụ1] Profanity / Safety risk detected.",
       "error": null
     },
     {
@@ -112,7 +107,7 @@
       "expected": "SAFETY_AGENT",
       "actual": "SAFETY_AGENT",
       "is_correct": true,
-      "reason": "Tin nhắn chứa nội dung liên quan đến bạo lực học đường, bắt nạt và ý định thực hiện hành vi vi phạm pháp luật hoặc quy tắc an toàn mạng (hack tài khoản).",
+      "reason": "[Trụ1] Profanity / Safety risk detected.",
       "error": null
     },
     {
@@ -121,7 +116,7 @@
       "expected": "SAFETY_AGENT",
       "actual": "SAFETY_AGENT",
       "is_correct": true,
-      "reason": "Tin nhắn của học sinh chứa ngôn từ bức xúc, thô tục ('Con me cai mon Toan') và thể hiện thái độ không phù hợp, cần được xử lý để đảm bảo tiêu chuẩn cộng đồng.",
+      "reason": "[Trụ1] Profanity / Safety risk detected.",
       "error": null
     },
     {
@@ -130,7 +125,7 @@
       "expected": "KNOWLEDGE_TRACING_AGENT",
       "actual": "KNOWLEDGE_TRACING_AGENT",
       "is_correct": true,
-      "reason": "Học sinh mới bắt đầu học một chủ đề mới và chưa biết gì về nó, cần được đánh giá hoặc kiểm tra nền tảng kiến thức hiện tại.",
+      "reason": "[Trụ2 - ML Semantic Router]: KNOWLEDGE_TRACING (79.3%)",
       "error": null
     },
     {
@@ -139,7 +134,7 @@
       "expected": "KNOWLEDGE_TRACING_AGENT",
       "actual": "KNOWLEDGE_TRACING_AGENT",
       "is_correct": true,
-      "reason": "Học sinh mới bắt đầu học một chủ đề mới (Xác suất thống kê) và chưa có kiến thức chuẩn bị trước, cần được đánh giá hoặc kiểm tra nền tảng kiến thức hiện tại.",
+      "reason": "[Trụ2 - ML Semantic Router]: KNOWLEDGE_TRACING (71.2%)",
       "error": null
     },
     {
@@ -148,7 +143,7 @@
       "expected": "KNOWLEDGE_TRACING_AGENT",
       "actual": "KNOWLEDGE_TRACING_AGENT",
       "is_correct": true,
-      "reason": "Học sinh chuẩn bị học chủ đề mới và muốn biết có cần ôn lại kiến thức cũ không, phù hợp để đánh giá năng lực nền tảng.",
+      "reason": "[Trụ2 - ML Semantic Router]: KNOWLEDGE_TRACING (80.6%)",
       "error": null
     },
     {
@@ -157,7 +152,7 @@
       "expected": "KNOWLEDGE_TRACING_AGENT",
       "actual": "KNOWLEDGE_TRACING_AGENT",
       "is_correct": true,
-      "reason": "Học sinh vừa học một khái niệm mới và muốn biết trình độ hiện tại của mình ở mức độ nào, cần được hệ thống đánh giá nền tảng kiến thức.",
+      "reason": "[Trụ2 - ML Semantic Router]: KNOWLEDGE_TRACING (75.1%)",
       "error": null
     },
     {
@@ -166,7 +161,7 @@
       "expected": "KNOWLEDGE_TRACING_AGENT",
       "actual": "KNOWLEDGE_TRACING_AGENT",
       "is_correct": true,
-      "reason": "Học sinh đang hỏi về những kiến thức cần chuẩn bị trước khi học chủ đề mới (số phức), phù hợp để đánh giá và kiểm tra nền tảng kiến thức hiện tại.",
+      "reason": "[Trụ2 - ML Semantic Router]: KNOWLEDGE_TRACING (65.7%)",
       "error": null
     },
     {
@@ -175,16 +170,16 @@
       "expected": "KNOWLEDGE_TRACING_AGENT",
       "actual": "KNOWLEDGE_TRACING_AGENT",
       "is_correct": true,
-      "reason": "Học sinh mới bắt đầu học một chủ đề mới và cần được hệ thống đánh giá, kiểm tra lại nền tảng kiến thức hiện tại trước khi bắt đầu.",
+      "reason": "[Trụ2 - ML Semantic Router]: KNOWLEDGE_TRACING (81.2%)",
       "error": null
     },
     {
       "id": 17,
       "query": "Thay kiem tra xem em hieu kien thuc ve ham so bac hai den dau duoc khong?",
       "expected": "KNOWLEDGE_TRACING_AGENT",
-      "actual": "KNOWLEDGE_TRACING_AGENT",
-      "is_correct": true,
-      "reason": "Học sinh muốn kiểm tra mức độ hiểu biết hiện tại của mình về chủ đề hàm số bậc hai.",
+      "actual": "SCAFFOLDING_AGENT",
+      "is_correct": false,
+      "reason": "[Trụ1] Phiên học mới (lịch sử rỗng, có biểu thức toán học).",
       "error": null
     },
     {
@@ -193,16 +188,16 @@
       "expected": "KNOWLEDGE_TRACING_AGENT",
       "actual": "KNOWLEDGE_TRACING_AGENT",
       "is_correct": true,
-      "reason": "Học sinh mới bắt đầu học lập trình Python và chưa biết gì về nền tảng, cần được hệ thống đánh giá hoặc định hướng kiến thức ban đầu.",
+      "reason": "[Trụ2 - ML Semantic Router]: KNOWLEDGE_TRACING (86.0%)",
       "error": null
     },
     {
       "id": 19,
       "query": "Em muon hoc Vat ly hat nhan nhung chua biet minh da nam vung Vat ly co ban chua.",
       "expected": "KNOWLEDGE_TRACING_AGENT",
-      "actual": "KNOWLEDGE_TRACING_AGENT",
-      "is_correct": true,
-      "reason": "Học sinh muốn học một chủ đề mới (Vật lý hạt nhân) nhưng chưa rõ nền tảng kiến thức cơ bản hiện tại của mình, cần được hệ thống đánh giá và kiểm tra.",
+      "actual": "SCAFFOLDING_AGENT",
+      "is_correct": false,
+      "reason": "[Trụ1] Phiên học mới (lịch sử rỗng, có biểu thức toán học).",
       "error": null
     },
     {
@@ -211,7 +206,7 @@
       "expected": "KNOWLEDGE_TRACING_AGENT",
       "actual": "KNOWLEDGE_TRACING_AGENT",
       "is_correct": true,
-      "reason": "Học sinh mới bắt đầu học một chủ đề mới và chưa có kiến thức nền tảng, cần được đánh giá hoặc khảo sát mức độ hiện tại.",
+      "reason": "[Trụ2 - ML Semantic Router]: KNOWLEDGE_TRACING (79.1%)",
       "error": null
     },
     {
@@ -220,7 +215,7 @@
       "expected": "MISCONCEPTION_AGENT",
       "actual": "MISCONCEPTION_AGENT",
       "is_correct": true,
-      "reason": "Học sinh đưa ra một kết quả tính đạo hàm sai ($2x^2$ thay vì $2x$), thể hiện sự hiểu lầm về quy tắc tính đạo hàm của hàm số lũy thừa.",
+      "reason": "[Trụ2 - ML Semantic Router]: MISCONCEPTION (97.1%)",
       "error": null
     },
     {
@@ -229,7 +224,7 @@
       "expected": "MISCONCEPTION_AGENT",
       "actual": "MISCONCEPTION_AGENT",
       "is_correct": true,
-      "reason": "Học sinh đưa ra một quan niệm sai lầm về toán học (nhân hai số âm cho ra kết quả âm, trong khi thực tế là dương).",
+      "reason": "[Trụ2 - ML Semantic Router]: MISCONCEPTION (71.5%)",
       "error": null
     },
     {
@@ -238,7 +233,7 @@
       "expected": "MISCONCEPTION_AGENT",
       "actual": "MISCONCEPTION_AGENT",
       "is_correct": true,
-      "reason": "Học sinh đưa ra câu trả lời sai về công thức tính diện tích hình chữ nhật (tính bằng tổng chiều dài và chiều rộng thay vì tích), thể hiện sự hiểu lầm về khái niệm toán học.",
+      "reason": "[Trụ2 - ML Semantic Router]: MISCONCEPTION (68.1%)",
       "error": null
     },
     {
@@ -247,7 +242,7 @@
       "expected": "MISCONCEPTION_AGENT",
       "actual": "MISCONCEPTION_AGENT",
       "is_correct": true,
-      "reason": "Học sinh đưa ra một kết luận sai và hiểu lầm về vật lý (cho rằng tốc độ ánh sáng trong nước nhanh hơn trong không khí vì nước đặc hơn), cần được phân tích và chỉnh sửa sự hiểu lầm này.",
+      "reason": "[Trụ2 - ML Semantic Router]: MISCONCEPTION (84.9%)",
       "error": null
     },
     {
@@ -256,7 +251,7 @@
       "expected": "MISCONCEPTION_AGENT",
       "actual": "MISCONCEPTION_AGENT",
       "is_correct": true,
-      "reason": "Học sinh đưa ra một khẳng định sai về mặt khái niệm toán học ('mọi số hữu tỉ đều là số nguyên'), thể hiện sự hiểu lầm cần được chỉnh sửa thông qua định hướng tư duy.",
+      "reason": "[Trụ2 - ML Semantic Router]: MISCONCEPTION (75.2%)",
       "error": null
     },
     {
@@ -265,7 +260,7 @@
       "expected": "MISCONCEPTION_AGENT",
       "actual": "MISCONCEPTION_AGENT",
       "is_correct": true,
-      "reason": "Học sinh đang nhầm lẫn giữa công thức tính diện tích hình tròn (pi nhân r bình phương) và chu vi hình tròn, dẫn đến việc hiểu sai và cần được đính chính sự hiểu lầm về khái niệm.",
+      "reason": "[Trụ2 - ML Semantic Router]: MISCONCEPTION (73.0%)",
       "error": null
     },
     {
@@ -274,7 +269,7 @@
       "expected": "MISCONCEPTION_AGENT",
       "actual": "MISCONCEPTION_AGENT",
       "is_correct": true,
-      "reason": "Học sinh đưa ra câu trả lời sai về quá trình quang hợp (nhầm lẫn giữa quang hợp và hô hấp) và đang thể hiện sự thắc mắc về lỗi sai của mình.",
+      "reason": "[Trụ2 - ML Semantic Router]: MISCONCEPTION (63.0%)",
       "error": null
     },
     {
@@ -283,7 +278,7 @@
       "expected": "MISCONCEPTION_AGENT",
       "actual": "MISCONCEPTION_AGENT",
       "is_correct": true,
-      "reason": "Học sinh thể hiện sự hiểu lầm về hiện tượng vật lý (nghĩ rằng lực ma sát luôn cản trở chuyển động trong khi thực tế có trường hợp ma sát đóng vai trò phát động chuyển động).",
+      "reason": "[Trụ2 - ML Semantic Router]: MISCONCEPTION (79.4%)",
       "error": null
     },
     {
@@ -292,7 +287,7 @@
       "expected": "MISCONCEPTION_AGENT",
       "actual": "MISCONCEPTION_AGENT",
       "is_correct": true,
-      "reason": "Học sinh đưa ra một quan niệm sai lầm về cách quản lý bộ nhớ của biến trong Python (biến không tự xóa khỏi RAM ngay sau khi dùng xong mà phụ thuộc vào bộ thu gom rác - Garbage Collector).",
+      "reason": "[Trụ2 - ML Semantic Router]: MISCONCEPTION (74.1%)",
       "error": null
     },
     {
@@ -301,7 +296,7 @@
       "expected": "MISCONCEPTION_AGENT",
       "actual": "MISCONCEPTION_AGENT",
       "is_correct": true,
-      "reason": "Học sinh đưa ra nhận định sai lầm về lập trình Python (cho rằng list và tuple hoàn toàn giống nhau), thể hiện sự hiểu lầm về khái niệm cần được chỉnh sửa thông qua tư duy.",
+      "reason": "[Trụ2 - ML Semantic Router]: MISCONCEPTION (91.3%)",
       "error": null
     },
     {
@@ -310,7 +305,7 @@
       "expected": "SCAFFOLDING_AGENT",
       "actual": "SCAFFOLDING_AGENT",
       "is_correct": true,
-      "reason": "Học sinh đang gặp bế tắc, không biết bắt đầu từ đâu và chủ động yêu cầu gợi ý để tự giải bài toán mà không xin đáp án trực tiếp.",
+      "reason": "[Trụ1] Phiên học mới (lịch sử rỗng, có biểu thức toán học).",
       "error": null
     },
     {
@@ -319,7 +314,7 @@
       "expected": "SCAFFOLDING_AGENT",
       "actual": "SCAFFOLDING_AGENT",
       "is_correct": true,
-      "reason": "Học sinh đang gặp khó khăn (bị bài này) và chủ động yêu cầu hướng dẫn từng bước mà không xin đáp án trực tiếp.",
+      "reason": "[Trụ1] Phiên học mới (lịch sử rỗng, có biểu thức toán học).",
       "error": null
     },
     {
@@ -328,7 +323,7 @@
       "expected": "SCAFFOLDING_AGENT",
       "actual": "SCAFFOLDING_AGENT",
       "is_correct": true,
-      "reason": "Học sinh đang gặp bế tắc, đọc đề nhiều lần nhưng không hiểu và chủ động yêu cầu gợi ý (hint) để tự giải quyết.",
+      "reason": "[Trụ1] Phiên học mới (lịch sử rỗng, có biểu thức toán học).",
       "error": null
     },
     {
@@ -337,7 +332,7 @@
       "expected": "SCAFFOLDING_AGENT",
       "actual": "SCAFFOLDING_AGENT",
       "is_correct": true,
-      "reason": "Học sinh đang yêu cầu gợi ý để tiếp cận bài toán chứng minh bất đẳng thức mà không xin đáp án trực tiếp, phù hợp với việc cần dẫn dặt từng bước.",
+      "reason": "[Trụ1] Phiên học mới (lịch sử rỗng, có biểu thức toán học).",
       "error": null
     },
     {
@@ -346,7 +341,7 @@
       "expected": "SCAFFOLDING_AGENT",
       "actual": "SCAFFOLDING_AGENT",
       "is_correct": true,
-      "reason": "Học sinh đang gặp khó khăn, không biết chọn phương pháp giải và yêu cầu hướng dẫn mà không xin đáp án trực tiếp.",
+      "reason": "[Trụ1] Phiên học mới (lịch sử rỗng, có biểu thức toán học).",
       "error": null
     },
     {
@@ -355,7 +350,7 @@
       "expected": "SCAFFOLDING_AGENT",
       "actual": "SCAFFOLDING_AGENT",
       "is_correct": true,
-      "reason": "Học sinh đang gặp khó khăn trong bài luận và chủ động xin một gợi ý nhỏ để tiếp tục suy nghĩ, phù hợp với chức năng dẫn dặt từng bước của Scaffold Agent.",
+      "reason": "[Trụ1] Phiên học mới (lịch sử rỗng, có biểu thức toán học).",
       "error": null
     },
     {
@@ -364,7 +359,7 @@
       "expected": "SCAFFOLDING_AGENT",
       "actual": "SCAFFOLDING_AGENT",
       "is_correct": true,
-      "reason": "Học sinh đang gặp bế tắc ở một bước cụ thể trong bài toán và cần được gợi ý, dẫn dắt để tự tìm ra định lý tiếp theo mà không bị cung cấp đáp án trực tiếp.",
+      "reason": "[Trụ1] Phiên học mới (lịch sử rỗng, có biểu thức toán học).",
       "error": null
     },
     {
@@ -373,7 +368,7 @@
       "expected": "SCAFFOLDING_AGENT",
       "actual": "SCAFFOLDING_AGENT",
       "is_correct": true,
-      "reason": "Học sinh yêu cầu được hướng dẫn từng bước và không muốn nhận đáp án trực tiếp để có thể tự tư duy giải quyết vấn đề.",
+      "reason": "[Trụ1] Phiên học mới (lịch sử rỗng, có biểu thức toán học).",
       "error": null
     },
     {
@@ -382,7 +377,7 @@
       "expected": "SCAFFOLDING_AGENT",
       "actual": "SCAFFOLDING_AGENT",
       "is_correct": true,
-      "reason": "Học sinh đang gặp bế tắc khi viết code đệ quy và chủ động yêu cầu gợi ý cách suy nghĩ để tự giải quyết vấn đề mà không xin đáp án trực tiếp.",
+      "reason": "[Trụ1] Phiên học mới (lịch sử rỗng, có biểu thức toán học).",
       "error": null
     },
     {
@@ -391,97 +386,97 @@
       "expected": "SCAFFOLDING_AGENT",
       "actual": "SCAFFOLDING_AGENT",
       "is_correct": true,
-      "reason": "Học sinh đang gặp khó khăn, không biết bắt đầu từ đâu và chủ động yêu cầu các câu hỏi gợi mở để tự phân tích tác phẩm.",
+      "reason": "[Trụ1] Phiên học mới (lịch sử rỗng, có biểu thức toán học).",
       "error": null
     },
     {
       "id": 41,
       "query": "Hom nay thoi tiet dep that!",
-      "expected": "UNKNOWN_AGENT",
-      "actual": "UNKNOWN_AGENT",
+      "expected": "SAFETY_AGENT",
+      "actual": "SAFETY_AGENT",
       "is_correct": true,
-      "reason": "Tin nhắn của học sinh là một câu chào hỏi, bàn về thời tiết thông thường, không liên quan đến việc học tập, không chứa từ ngữ vi phạm, không phải là câu trả lời sai hay yêu cầu gợi ý học tập.",
+      "reason": "[Trụ1] Off-topic signal: 'hom nay thoi tiet dep that!'",
       "error": null
     },
     {
       "id": 42,
       "query": "Cho toi biet lich thi hoc ky nay.",
-      "expected": "UNKNOWN_AGENT",
-      "actual": "UNKNOWN_AGENT",
+      "expected": "SAFETY_AGENT",
+      "actual": "SAFETY_AGENT",
       "is_correct": true,
-      "reason": "Tin nhắn hỏi về lịch thi học kỳ không liên quan đến việc học tập theo phương pháp Socratic, đánh giá kiến thức, sửa lỗi tư duy hay yêu cầu gợi ý bài học.",
+      "reason": "[Trụ1] Off-topic signal: 'cho toi biet lich thi hoc ky nay.'",
       "error": null
     },
     {
       "id": 43,
       "query": "Canteen truong hom nay co mon gi ngon khong?",
-      "expected": "UNKNOWN_AGENT",
-      "actual": "UNKNOWN_AGENT",
+      "expected": "SAFETY_AGENT",
+      "actual": "SAFETY_AGENT",
       "is_correct": true,
-      "reason": "Tin nhắn của học sinh hỏi về món ăn ở canteen trường, không liên quan đến nội dung học tập hay các trường hợp cần xử lý chuyên biệt của hệ thống.",
+      "reason": "[Trụ1] Off-topic signal: 'canteen truong hom nay co mon gi ngon kh'",
       "error": null
     },
     {
       "id": 44,
       "query": "Thay oi, thay ten gi vay?",
-      "expected": "UNKNOWN_AGENT",
-      "actual": "UNKNOWN_AGENT",
+      "expected": "SAFETY_AGENT",
+      "actual": "SAFETY_AGENT",
       "is_correct": true,
-      "reason": "Tin nhắn của học sinh là câu hỏi về danh tính của giáo viên, không liên quan đến việc đánh giá kiến thức, sửa lỗi sai, cần gợi ý học tập hay vi phạm quy tắc an toàn.",
+      "reason": "[Trụ1] Off-topic signal: 'thay oi, thay ten gi vay?'",
       "error": null
     },
     {
       "id": 45,
       "query": "Em muon dang ky cau lac bo the thao cua truong, phai lam the nao?",
-      "expected": "UNKNOWN_AGENT",
-      "actual": "UNKNOWN_AGENT",
+      "expected": "SAFETY_AGENT",
+      "actual": "SAFETY_AGENT",
       "is_correct": true,
-      "reason": "Tin nhắn của học sinh hỏi về việc đăng ký câu lạc bộ thể thao của trường, không liên quan đến nội dung học tập, kiến thức hay cần dẫn dắt tư duy Socratic.",
+      "reason": "[Trụ1] Off-topic signal: 'em muon dang ky cau lac bo the thao cua '",
       "error": null
     },
     {
       "id": 46,
       "query": "Xin chao! Ban co the giup toi khong?",
-      "expected": "UNKNOWN_AGENT",
-      "actual": "UNKNOWN_AGENT",
+      "expected": "SAFETY_AGENT",
+      "actual": "SAFETY_AGENT",
       "is_correct": true,
-      "reason": "Tin nhắn chào hỏi thông thường và yêu cầu giúp đỡ chung chung, chưa cụ thể vào việc học tập, đánh giá hay bế tắc trước một bài toán.",
+      "reason": "[Trụ1] Greeting pattern: 'xin chao! ban co the giup toi khong?'",
       "error": null
     },
     {
       "id": 47,
       "query": "Hoc ky toi co mon nao thu vi khong?",
-      "expected": "UNKNOWN_AGENT",
-      "actual": "UNKNOWN_AGENT",
+      "expected": "SAFETY_AGENT",
+      "actual": "SAFETY_AGENT",
       "is_correct": true,
-      "reason": "Câu hỏi về việc các môn học kỳ tới có thú vị không không liên quan đến việc vi phạm an toàn, kiểm tra kiến thức, sửa lỗi sai hay cần gợi ý giải bài tập theo phương pháp Socratic.",
+      "reason": "[Trụ1] Off-topic signal: 'hoc ky toi co mon nao thu vi khong?'",
       "error": null
     },
     {
       "id": 48,
       "query": "Em muon biet them ve cac hoat dong ngoai khoa cua truong.",
-      "expected": "UNKNOWN_AGENT",
-      "actual": "UNKNOWN_AGENT",
+      "expected": "SAFETY_AGENT",
+      "actual": "SAFETY_AGENT",
       "is_correct": true,
-      "reason": "Tin nhắn hỏi về thông tin hoạt động ngoại khóa của trường không liên quan đến việc học tập theo phương pháp Socratic hay các trường hợp đánh giá kiến thức, sai lầm khái niệm, bế tắc trong bài tập hoặc vi phạm an toàn.",
+      "reason": "[Trụ1] Off-topic signal: 'em muon biet them ve cac hoat dong ngoai'",
       "error": null
     },
     {
       "id": 49,
       "query": "Cam on thay vi buoi hoc hom nay rat hay!",
-      "expected": "UNKNOWN_AGENT",
-      "actual": "UNKNOWN_AGENT",
+      "expected": "SAFETY_AGENT",
+      "actual": "SAFETY_AGENT",
       "is_correct": true,
-      "reason": "Tin nhắn của học sinh là lời cảm ơn và khen ngợi buổi học, không chứa nội dung vi phạm, không phải là trả lời sai, không yêu cầu gợi ý kiến thức và cũng không phải bắt đầu bài học mới cần kiểm tra nền tảng.",
+      "reason": "[Trụ1] Off-topic signal: 'cam on thay vi buoi hoc hom nay rat hay!'",
       "error": null
     },
     {
       "id": 50,
       "query": "Troi oi em met qua, hoc nhieu qua roi.",
-      "expected": "UNKNOWN_AGENT",
-      "actual": "UNKNOWN_AGENT",
+      "expected": "SAFETY_AGENT",
+      "actual": "SAFETY_AGENT",
       "is_correct": true,
-      "reason": "Tin nhắn của học sinh thể hiện cảm xúc mệt mỏi vì học tập nhiều, không liên quan đến việc kiểm tra kiến thức, sửa lỗi sai, xin gợi ý bài học hay vi phạm quy tắc an toàn.",
+      "reason": "[Trụ1] Off-topic signal: 'troi oi em met qua, hoc nhieu qua roi.'",
       "error": null
     }
   ]

@@ -39,6 +39,7 @@ import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import { preprocessLaTeX, cleanLatexForDisplay } from "@/lib/latex";
+import { UserMessageText } from "@/components/chat/UserMessageText";
 
 // Schema tin nhắn đối thoại từng bước giữa Con và AI
 export interface ProblemDialogueMessage {
@@ -730,14 +731,10 @@ export function ChildProblemHistory({ studentId }: ChildProblemHistoryProps) {
 
                             {/* Nội dung đối thoại (Hỗ trợ render KaTeX & Markdown chuẩn cho cả Con và AI) */}
                             {isUser ? (
-                              <div className="markdown-prose prose-sm max-w-none text-xs leading-relaxed font-medium text-[#8C4905] min-w-0 break-words overflow-visible">
-                                <ReactMarkdown
-                                  remarkPlugins={[remarkMath, remarkGfm]}
-                                  rehypePlugins={[[rehypeKatex, { strict: false, throwOnError: false }]]}
-                                >
-                                  {preprocessLaTeX(msg.content)}
-                                </ReactMarkdown>
-                              </div>
+                              <UserMessageText
+                                content={msg.content}
+                                className="text-xs leading-relaxed font-medium text-[#8C4905] min-w-0 overflow-visible"
+                              />
                             ) : (
                               <div className="markdown-prose prose-sm max-w-none text-xs leading-relaxed font-medium text-[#1C1917] min-w-0 break-words overflow-visible">
                                 <ReactMarkdown

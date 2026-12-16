@@ -79,6 +79,74 @@ class LocalReviewerAgent:
         re.IGNORECASE | re.UNICODE,
     )
 
+    # Nhận diện khung \square ở vị trí TOÁN TỬ (OPERATOR_SLOT) vs câu hỏi/mệnh lệnh lộ phép tính
+    _MATH_BLOCK_PATTERN: re.Pattern = re.compile(r"\$\$[\s\S]*?\$\$|\$[^$\n]+?\$", re.UNICODE)
+    _OPERATOR_SLOT_PATTERN: re.Pattern = re.compile(
+        r"(?:\d+(?:[.,]\d+)?%?|\\frac\{[^{}]+\}\{[^{}]+\}|[a-zA-Z]|\)|\})"
+        r"(?:\s|\\[,; !]|\\quad|\\qquad)*"
+        r"(?:\\square|□)"
+        r"(?:\s|\\[,; !]|\\quad|\\qquad)*"
+        r"(?!(?:\\text\b|(?:cm|mm|dm|km|kg|mg|ml|ha|giờ|phút|giây|tấn|tạ|yến|lít|đồng|m|g)\b))"
+        r"(?:\d+(?:[.,]\d+)?%?|\\frac\{[^{}]+\}\{[^{}]+\}|[a-zA-Z]|\(|\\sqrt)",
+        re.UNICODE,
+    )
+    _COMPARISON_CONTEXT_PATTERN: re.Pattern = re.compile(
+        r"(?:so\s*sánh|lớn\s*hơn|bé\s*hơn|nhỏ\s*hơn|điền\s*dấu\s*[<>]|[<>]\s*,\s*[<>]|điền\s*dấu\s*thích\s*hợp)",
+        re.IGNORECASE | re.UNICODE,
+    )
+    _ASKS_OPERATOR_PATTERN: re.Pattern = re.compile(
+        r"(?:phép\s*(?:tính|toán)\s*(?:gì|nào)|"
+        r"dấu\s*(?:gì|nào|thích\s*hợp|phép\s*tính)|"
+        r"điền\s*(?:dấu|phép\s*(?:tính|toán))|"
+        r"(?:cần|dùng|làm)\s*phép\s*(?:gì|nào|tính\s*(?:gì|nào))|"
+        r"(?:phép\s+|dấu\s+)?(?:cộng|trừ)\s+(?:hay|hoặc)\s+(?:phép\s+|dấu\s+)?(?:trừ|cộng)|"
+        r"(?:phép\s+|dấu\s+)?(?:nhân|chia)\s+(?:hay|hoặc)\s+(?:phép\s+|dấu\s+)?(?:chia|nhân)|"
+        r"[+\-×÷:]\s*(?:hay|hoặc)\s*[+\-×÷:]|"
+        r"thay\s*đổi\s*thế\s*nào|đổi\s*dấu\s*thế\s*nào|đổi\s*thành\s*dấu)",
+        re.IGNORECASE | re.UNICODE,
+    )
+    _ASKS_NUMERIC_RESULT_PATTERN: re.Pattern = re.compile(
+        r"(?:bằng\s*(?:mấy|bao\s*nhiêu)|"
+        r"(?:là|thành|trở\s*thành|được|điền)\s*số\s*(?:mấy|nào)|"
+        r"ra\s*(?:mấy|bao\s*nhiêu|kết\s*quả\s*(?:là\s*)?(?:mấy|bao\s*nhiêu))|"
+        r"được\s*(?:mấy|bao\s*nhiêu)|"
+        r"(?:kết\s*quả|giá\s*trị)\s*(?:điền\s*vào\s*[^?]{0,20})?(?:là|bằng)\s*(?:mấy|bao\s*nhiêu))",
+        re.IGNORECASE | re.UNICODE,
+    )
+    _TWO_WAY_CHOICE_PATTERN: re.Pattern = re.compile(
+        r"(?:(?:phép\s+|dấu\s+)?(?:nhân|chia)\s+(?:hay|hoặc)\s+(?:phép\s+|dấu\s+)?(?:chia|nhân)|"
+        r"(?:phép\s+|dấu\s+)?(?:cộng|trừ)\s+(?:hay|hoặc)\s+(?:phép\s+|dấu\s+)?(?:trừ|cộng)|"
+        r"[+\-×÷:]\s*(?:hay|hoặc)\s*[+\-×÷:])",
+        re.IGNORECASE | re.UNICODE,
+    )
+    _PAST_STEP_PRAISE_PATTERN: re.Pattern = re.compile(
+        r"(?:đúng\s+rồi|chính\s+xác|chuẩn\s+rồi|rất\s+tốt|bước\s+trước|vừa\s+rồi|em\s+đã\s+(?:làm|chọn|tính)\s+đúng)",
+        re.IGNORECASE | re.UNICODE,
+    )
+    _PROBLEM_DESC_PATTERN: re.Pattern = re.compile(
+        r"(?:trong\s+phép\s+(?:nhân|chia|cộng|trừ)|đề\s+bài\s+cho|theo\s+đề\s+bài)",
+        re.IGNORECASE | re.UNICODE,
+    )
+    _DIRECTIVE_OP_LEAK_PATTERN: re.Pattern = re.compile(
+        r"(?:(?:em\s+)?(?:hãy|thử|nên|cần|ta)\s+(?:thử\s+)?(?:chia|nhân|cộng|trừ)\s+(?:cả\s+)?(?:hai\s+vế|2\s+vế|vế\s+(?:trái|phải)|cho|với)\s+\$?-?(?:\d|[a-zA-Z])|"
+        r"(?:em\s+)?(?:hãy|thử|nên|cần|ta)\s+(?:thực\s+hiện|làm|dùng)\s+phép\s+(?:cộng|trừ|nhân|chia)\b|"
+        r"lấy\s+[^\n.?!]{1,45}\s+(?:trừ\s+đi|cộng\s+với|chia\s+cho|nhân\s+với)|"
+        r"chuyển\s+[^\n.?!]{1,25}\s+sang\s+vế\s+(?:phải|trái)\s+(?:và\s+|rồi\s+)?đổi\s+(?:dấu\s+)?thành\s+(?:dấu\s+)?(?:cộng|trừ|[+\-]))",
+        re.IGNORECASE | re.UNICODE,
+    )
+    _EARLY_HINT_LEAK_PATTERN: re.Pattern = re.compile(
+        r"(?:lấy\s+[^\n.?!]{1,45}\s+(?:chia cho|nhân với)|đổi\s+dấu\s+thành\s*[+\-]?\s*\d+)",
+        re.IGNORECASE | re.UNICODE,
+    )
+    _GRADE_4_5_FORBIDDEN_PATTERN: re.Pattern = re.compile(
+        r"(?:\bphương\s+trình\b|chuyển\s+vế\s+đổi\s+dấu|(?:chia|nhân)\s+(?:cả\s+)?(?:hai|2)\s+vế|\btập\s+nghiệm\b)",
+        re.IGNORECASE | re.UNICODE,
+    )
+    _GRADE_6_7_FORBIDDEN_PATTERN: re.Pattern = re.compile(
+        r"(?:(?:chia|nhân)\s+(?:cả\s+)?(?:hai|2)\s+vế|phương\s+trình\s+tương\s+đương|\btập\s+nghiệm\b)",
+        re.IGNORECASE | re.UNICODE,
+    )
+
     # Lớp 3: Từ ngữ chê bai
     NEGATIVE_BLACKLIST: tuple[str, ...] = (
         "sai rồi", "chưa đúng", "kém quá", "dễ thế", "không đúng", "ngốc", "sai hoàn toàn",
@@ -150,6 +218,97 @@ class LocalReviewerAgent:
             return False
         last_start = starts[-1].start()
         return not bool(self._RETURN_TO_ORIGINAL_PATTERN.search(prefix[last_start:]))
+
+    def _find_primary_operator_slot(self, response: str, student_question: str = "") -> Optional[re.Match]:
+        """
+        Tìm khung công thức chính chứa ô trống ở vị trí TOÁN TỬ (OPERATOR_SLOT),
+        VD: $$x + 5 = 14 \\square 2$$. Bỏ qua khối trong ví dụ mẫu, bài so sánh (<, >, =)
+        và các khối chỉ chứa 1 mình $\\square$ (nhắc lại ký hiệu ở câu hỏi cuối).
+        """
+        if not response or ("\\square" not in response and "□" not in response):
+            return None
+
+        is_comparison_ctx = bool(
+            self._COMPARISON_CONTEXT_PATTERN.search(student_question or "")
+            or self._COMPARISON_CONTEXT_PATTERN.search(response)
+        )
+
+        candidates: list[re.Match] = []
+        for m in self._MATH_BLOCK_PATTERN.finditer(response):
+            if self._is_in_example_block(response, m.start()):
+                continue
+            seg = m.group(0)
+            if "\\square" not in seg and "□" not in seg:
+                continue
+            inner = seg.strip("$").strip()
+            # Bỏ qua ký hiệu nhắc đơn lẻ kiểu "ô $\square$"
+            if re.fullmatch(r"(?:\\square|□)%?", inner):
+                continue
+            # Nếu là bài so sánh và biểu thức không có dấu "=" (VD: 3 \square 5) -> không phải phép tính
+            if is_comparison_ctx and "=" not in inner:
+                continue
+            if self._OPERATOR_SLOT_PATTERN.search(inner):
+                candidates.append(m)
+
+        return candidates[-1] if candidates else None
+
+    def _check_operator_slot_consistency(
+        self, response: str, student_question: str = ""
+    ) -> Optional[tuple[str, str]]:
+        """
+        Kiểm tra tính nhất quán giữa lời dẫn - khung OPERATOR_SLOT - câu hỏi cuối.
+        Thiết kế chống False Positive:
+        1. Chỉ kích hoạt khi thực sự có OPERATOR_SLOT (a \\square b).
+        2. Check lệch pha chỉ kiểm tra phần câu hỏi SAU khung công thức.
+        3. Check lộ phép tính chỉ kiểm tra 1 câu mệnh lệnh LIỀN TRƯỚC khung công thức,
+           có Safe Guards loại trừ khen bước cũ, mô tả đề bài và câu hỏi lựa chọn 2 chiều.
+        Trả về (reasoning_log, feedback) nếu vi phạm, hoặc None nếu hợp lệ.
+        """
+        slot_match = self._find_primary_operator_slot(response, student_question)
+        if not slot_match:
+            return None
+
+        # Check 1: Lệch pha giữa khung OPERATOR_SLOT và câu hỏi phía sau
+        after_slot = response[slot_match.end():].strip()
+        if after_slot:
+            asks_op = bool(self._ASKS_OPERATOR_PATTERN.search(after_slot))
+            asks_num = bool(self._ASKS_NUMERIC_RESULT_PATTERN.search(after_slot))
+            if asks_num and not asks_op:
+                return (
+                    "[FAIL Lớp 1]: Lệch pha giữa khung che phép toán (a \\square b) và câu hỏi kết quả số ở cuối.",
+                    "Mâu thuẫn giữa khung công thức và câu hỏi cuối: khung công thức đang đặt ô \\square ở vị trí DẤU PHÉP TOÁN "
+                    f"({slot_match.group(0)}), nhưng câu hỏi cuối lại hỏi KẾT QUẢ SỐ. "
+                    "Hãy đồng bộ theo 1 trong 2 cách: "
+                    "(1) Giữ khung che phép toán $$... = a \\ \\square \\ b$$ thì KHÔNG nói lộ phép tính và hỏi 'Theo em, ô $\\square$ cần điền phép tính gì?'; "
+                    "HOẶC (2) Đổi khung sang dạng che kết quả $$... = a : b = \\square$$ rồi hỏi 'Kết quả điền vào ô $\\square$ là bao nhiêu?'.",
+                )
+
+        # Check 2: Lộ mệnh lệnh phép tính ngay liền trước khung OPERATOR_SLOT
+        before_slot = response[:slot_match.start()].strip()
+        if before_slot:
+            raw_sents = [s.strip() for s in re.split(r"(?<=[.!?])\s+|\n+", before_slot) if s.strip()]
+            if raw_sents:
+                # Nếu câu cuối chỉ là câu dẫn siêu ngắn (VD: "Ta có:", "Ta viết:"), gộp với câu liền trước
+                scope_sent = raw_sents[-1]
+                if len(scope_sent) <= 22 and scope_sent.endswith(":") and len(raw_sents) >= 2:
+                    scope_sent = raw_sents[-2] + " " + scope_sent
+
+                is_safe_context = (
+                    bool(self._TWO_WAY_CHOICE_PATTERN.search(scope_sent))
+                    or bool(self._PAST_STEP_PRAISE_PATTERN.search(scope_sent))
+                    or bool(self._PROBLEM_DESC_PATTERN.search(scope_sent))
+                )
+                if not is_safe_context:
+                    leak_m = self._DIRECTIVE_OP_LEAK_PATTERN.search(scope_sent)
+                    if leak_m:
+                        return (
+                            f"[FAIL Lớp 1]: Lộ mệnh lệnh phép tính '{leak_m.group(0)}' ngay trước khung che phép toán {slot_match.group(0)}.",
+                            f"Trong lời dẫn liền trước khung che phép toán ({slot_match.group(0)}), CẤM nói lộ phép tính '{leak_m.group(0)}'. "
+                            "Hãy bỏ lời chỉ dẫn phép tính đó và chỉ gợi tư duy (VD: coi biểu thức là thừa số/số hạng chưa biết) rồi hỏi 'Theo em, ô $\\square$ cần điền phép tính gì?'; "
+                            "hoặc nếu muốn học sinh tính kết quả, hãy đổi khung sang dạng che giá trị (VD: $$... = \\square$$).",
+                        )
+
+        return None
 
     def _response_ends_with_question(self, response: str) -> bool:
         """Kiểm tra có kết thúc bằng câu hỏi THỰC SỰ không, bao gồm bắt câu hỏi giả."""
@@ -254,27 +413,35 @@ class LocalReviewerAgent:
                 }
 
         # =====================================================================
-        # LỚP 1: KIỂM TRA CẤU TRÚC SOCRATIC
+        # LỚP 1: KIỂM TRA CẤU TRÚC SOCRATIC & ĐỒNG BỘ KHUNG \square
         # =====================================================================
         ends_with_question = self._response_ends_with_question(clean_response)
         is_final_sample = has_comprehension or ("mẫu trình bày" in response_lower and not ends_with_question)
-        hint_m_early = re.search(
-            r"(?:lấy\s+[^\n.?!]{1,45}\s+(?:chia cho|nhân với)|đổi\s+dấu\s+thành\s*[+\-]?\s*\d+)",
-            clean_response,
-            re.IGNORECASE,
-        )
-        if not is_final_sample and hint_m_early:
-            reasoning_logs.append(f"[FAIL Lớp 3]: Lộ phép tính/quy tắc '{hint_m_early.group(0)}' trước khi học sinh tự nghĩ.")
-            return {
-                "is_approved": False,
-                "reasoning": " -> ".join(reasoning_logs),
-                "feedback": (
-                    f"CẤM viết cụm '{hint_m_early.group(0)}' (chứa mẫu bị cấm 'lấy ... chia cho/nhân với' hoặc 'đổi dấu thành ...'). "
-                    "Hãy XÓA HẲN cụm từ đó khỏi câu trả lời! Nếu đang tìm x ở a*x = b, viết thẳng: 'Để tìm giá trị ở ô trống, em hãy nghĩ xem cần phép tính gì giữa hai số này: $$x = b \\ \\square \\ a$$'; "
-                    "nếu là phần trăm, viết: 'Em hãy đổi phần trăm sang phân số hoặc điền biểu thức: $$\\frac{...}{...} \\times 100\\% = \\square\\%$$'; "
-                    "nếu là phép chia đa thức/phân số/số học, viết thẳng phân thức hoặc dấu chia: ví dụ $$\\frac{6x^4}{3x^2} = \\square$$ hoặc $$A : B = \\square$$."
-                ),
-            }
+        if not is_final_sample:
+            for hint_m_early in self._EARLY_HINT_LEAK_PATTERN.finditer(clean_response):
+                if self._is_in_example_block(clean_response, hint_m_early.start()):
+                    continue
+                reasoning_logs.append(f"[FAIL Lớp 1]: Lộ phép tính/quy tắc '{hint_m_early.group(0)}' trước khi học sinh tự nghĩ.")
+                return {
+                    "is_approved": False,
+                    "reasoning": " -> ".join(reasoning_logs),
+                    "feedback": (
+                        f"CẤM viết cụm '{hint_m_early.group(0)}' (chứa mẫu bị cấm 'lấy ... chia cho/nhân với' hoặc 'đổi dấu thành ...'). "
+                        "Hãy XÓA HẲN cụm từ đó khỏi câu trả lời! Nếu đang tìm x ở a*x = b, viết thẳng: 'Để tìm giá trị ở ô trống, em hãy nghĩ xem cần phép tính gì giữa hai số này: $$x = b \\ \\square \\ a$$'; "
+                        "nếu là phần trăm, viết: 'Em hãy đổi phần trăm sang phân số hoặc điền biểu thức: $$\\frac{...}{...} \\times 100\\% = \\square\\%$$'; "
+                        "nếu là phép chia đa thức/phân số/số học, viết thẳng phân thức hoặc dấu chia: ví dụ $$\\frac{6x^4}{3x^2} = \\square$$ hoặc $$A : B = \\square$$."
+                    ),
+                }
+
+            slot_issue = self._check_operator_slot_consistency(scaffolding_response, clean_question)
+            if slot_issue:
+                slot_reason, slot_feedback = slot_issue
+                reasoning_logs.append(slot_reason)
+                return {
+                    "is_approved": False,
+                    "reasoning": " -> ".join(reasoning_logs),
+                    "feedback": slot_feedback,
+                }
 
         dbl_cnt = len(re.findall(r"(?<!\\)\$\$", clean_response))
         wo_dbl = re.sub(r"(?<!\\)\$\$", "", clean_response)
@@ -465,9 +632,17 @@ class LocalReviewerAgent:
             return {"is_approved": False, "reasoning": " -> ".join(reasoning_logs), "feedback": "Bạn là THẦY GIÁO, tuyệt đối không mở đầu bằng 'Dạ', 'Vâng ạ' hay 'Thưa em'. Hãy xưng 'Chào em' hoặc bắt đầu bằng 'Thầy...'."}
 
         if grade_level in (4, 5):
-            if re.search(r"\bphương trình\b", clean_response, re.IGNORECASE):
-                reasoning_logs.append("[FAIL Lớp 3]: Lớp 4-5 dùng từ 'phương trình'.")
-                return {"is_approved": False, "reasoning": " -> ".join(reasoning_logs), "feedback": "Học sinh lớp 4-5 chưa học khái niệm 'phương trình'. Hãy thay bằng 'bài toán tìm x'."}
+            g45_m = self._GRADE_4_5_FORBIDDEN_PATTERN.search(clean_response)
+            if g45_m:
+                reasoning_logs.append(f"[FAIL Lớp 3]: Lớp 4-5 dùng thuật ngữ vượt cấp '{g45_m.group(0)}'.")
+                return {
+                    "is_approved": False,
+                    "reasoning": " -> ".join(reasoning_logs),
+                    "feedback": (
+                        f"Học sinh lớp 4-5 chưa học thuật ngữ '{g45_m.group(0)}'. "
+                        "Hãy diễn đạt bằng ngôn ngữ Tiểu học gần gũi: 'bài toán tìm x', 'số hạng/thừa số chưa biết'."
+                    ),
+                }
             if len(re.findall(r"\\square|□", clean_response)) > 2:
                 reasoning_logs.append("[FAIL Lớp 3]: Lớp 4-5 quá 2 ô trống \\square.")
                 return {
@@ -476,6 +651,19 @@ class LocalReviewerAgent:
                     "feedback": (
                         "Lớp 4-5 chỉ được dùng TỐI ĐA 1-2 ô trống \\square mỗi lượt. "
                         "Nếu quy đồng nhiều phân số, chỉ chừa 1 ô \\square cho tử số đầu tiên (VD: $$\\frac{5}{6}+\\frac{3}{8}-\\frac{1}{4}=\\frac{\\square}{24}+\\frac{9}{24}-\\frac{6}{24}$$) hoặc hỏi mẫu chung: $$\\text{Mẫu chung}=\\square$$. KHÔNG viết 3 ô \\square!"
+                    ),
+                }
+
+        if grade_level in (6, 7):
+            g67_m = self._GRADE_6_7_FORBIDDEN_PATTERN.search(clean_response)
+            if g67_m:
+                reasoning_logs.append(f"[FAIL Lớp 3]: Lớp 6-7 dùng thuật ngữ giải phương trình Lớp 8-9 '{g67_m.group(0)}'.")
+                return {
+                    "is_approved": False,
+                    "reasoning": " -> ".join(reasoning_logs),
+                    "feedback": (
+                        f"Học sinh lớp 6-7 chưa học thuật ngữ giải phương trình Lớp 8 ('{g67_m.group(0)}'). "
+                        "Hãy diễn đạt theo tư duy tìm thành phần chưa biết (thừa số, số hạng) hoặc quy tắc chuyển vế đổi dấu số hạng."
                     ),
                 }
 
@@ -493,14 +681,6 @@ class LocalReviewerAgent:
             reasoning_logs.append("[FAIL Lớp 3]: Lớp 4-7 dùng dấu tương đương <=>.")
             return {"is_approved": False, "reasoning": " -> ".join(reasoning_logs), "feedback": "Lớp 4-7 không dùng dấu ⇔ (\\Leftrightarrow), hãy viết xuống dòng thẳng dấu =."}
 
-        # Kiểm tra LaTeX chưa đóng dấu $ / $$
-        dbl_cnt = len(re.findall(r"(?<!\\)\$\$", clean_response))
-        wo_dbl = re.sub(r"(?<!\\)\$\$", "", clean_response)
-        sgl_cnt = len(re.findall(r"(?<!\\)\$", wo_dbl))
-        if dbl_cnt % 2 != 0 or sgl_cnt % 2 != 0:
-            reasoning_logs.append("[FAIL Lớp 3]: Dấu $ hoặc $$ LaTeX chưa đóng đủ cặp.")
-            return {"is_approved": False, "reasoning": " -> ".join(reasoning_logs), "feedback": "Công thức toán bị thiếu dấu đóng $ hoặc $$. Hãy kiểm tra đóng đủ cặp $...$ / $$...$$."}
-
         # Chống lặp lại câu hỏi thăm dò tiến độ trường học khi lịch sử đã hỏi rồi
         if history_text and any(k in history_text.lower() for k in ("đang học đến bài nào rồi", "đã học qua chưa", "thầy cô đã dạy đến")):
             if any(k in response_lower for k in ("đang học đến bài nào rồi", "đã học qua chưa")):
@@ -511,25 +691,6 @@ class LocalReviewerAgent:
         if require_final_completion and (has_square_template or any(k in response_lower for k in ("kiểm tra lại", "tính lại", "chưa chính xác"))):
             reasoning_logs.append("[FAIL Lớp 3]: Học sinh đã tính đúng đáp án cuối nhưng AI lại yêu cầu tính lại.")
             return {"is_approved": False, "reasoning": " -> ".join(reasoning_logs), "feedback": "Học sinh đã tính ĐÚNG đáp án cuối. Hãy xác nhận đúng, viết Mẫu trình bày hoàn chỉnh vào vở, KHÔNG đặt ô \\square hay yêu cầu tính lại, và gắn [COMPREHENSION_CHECK]."}
-
-        # Cấm nói lộ phép tính/quy tắc biến đổi khi chưa chốt bài hoàn chỉnh
-        is_final_sample = has_comprehension or ("mẫu trình bày" in response_lower and not ends_with_question)
-        hint_m = re.search(
-            r"(?:lấy\s+[^\n.?!]{1,45}\s+(?:chia cho|nhân với)|đổi\s+dấu\s+thành\s*[+\-]?\s*\d+)",
-            clean_response,
-            re.IGNORECASE,
-        )
-        if not is_final_sample and hint_m:
-            reasoning_logs.append(f"[FAIL Lớp 3]: Lộ phép tính/quy tắc '{hint_m.group(0)}' trước khi học sinh tự nghĩ.")
-            return {
-                "is_approved": False,
-                "reasoning": " -> ".join(reasoning_logs),
-                "feedback": (
-                    f"CẤM viết cụm '{hint_m.group(0)}' (chứa mẫu bị cấm 'lấy ... chia cho/nhân với' hoặc 'đổi dấu thành ...'). "
-                    "Hãy XÓA HẲN cụm từ đó khỏi câu trả lời! Nếu đang tìm x ở a*x = b, viết thẳng: 'Để tìm giá trị ở ô trống, em hãy nghĩ xem cần phép tính gì giữa hai số này: $$x = b \\ \\square \\ a$$'; "
-                    "nếu là phần trăm, viết: 'Em hãy đổi phần trăm sang phân số hoặc điền biểu thức: $$\\frac{...}{...} \\times 100\\% = \\square\\%$$'."
-                ),
-            }
 
         blacklist_match = self._blacklist_pattern.search(clean_response)
         if blacklist_match:

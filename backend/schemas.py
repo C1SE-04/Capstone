@@ -328,6 +328,10 @@ class SessionStatsResponse(BaseModel):
     consecutive_wrong_count: int
     hint_count: int
     not_understood_count: int
+    step_wrong_count: int = 0
+    accumulated_step_penalty: int = 0
+    last_teaching_mode: str = "socratic"
+    problem_started_at: Optional[datetime] = None
 
     class Config:
         from_attributes = True
@@ -401,6 +405,9 @@ class IndependenceRecordCreate(BaseModel):
     evaluation: Optional[str] = None
     custom_title: Optional[str] = None
     friendly_parent_title: Optional[str] = None
+    solving_time_seconds: Optional[int] = None
+    step_penalty: Optional[int] = None
+    is_reveal: Optional[bool] = None
 
 
 class IndependenceRecordResponse(BaseModel):
@@ -418,6 +425,11 @@ class IndependenceRecordResponse(BaseModel):
     max_score: Optional[int] = 100
     is_duplicate: Optional[bool] = False
     repeat_warning: Optional[str] = None
+    solving_time_seconds: Optional[int] = 0
+    time_penalty: Optional[int] = 0
+    step_penalty: Optional[int] = 0
+    reveal_penalty: Optional[int] = 0
+    is_reveal: Optional[bool] = False
 
     class Config:
         from_attributes = True
@@ -653,9 +665,13 @@ class BookmarkResponse(BaseModel):
     student_id: str
     session_id: str
     session_title: Optional[str] = None
-    problem_snapshot: Optional[str] = None  # Đề bài (nội dung tin nhắn USER đầu tiên)
-    attachment_url: Optional[str] = None    # Ảnh đề bài Cloudinary
-    chat_summary: Optional[str] = None      # Tóm tắt đoạn chat khi lưu
+    problem_snapshot: Optional[str] = None   # Đề bài gốc (nội dung tin nhắn USER đầu tiên)
+    attachment_url: Optional[str] = None     # Ảnh đề bài Cloudinary
+    chat_summary: Optional[str] = None       # Tóm tắt đoạn chat khi lưu
+    problem_statement: Optional[str] = None  # Đề bài toán sạch chuẩn LaTeX do Gemini Flashcard đúc kết
+    key_takeaway: Optional[str] = None       # Bí kíp / công thức cốt lõi do Gemini Flashcard đúc kết
+    final_answer: Optional[str] = None       # Đáp số chốt cuối cùng
+    topic_tag: Optional[str] = None          # Nhãn chuyên đề/dạng toán
     independence_score: Optional[int] = None
     title: Optional[str] = None             # US 8.2: Tên bài toán do học sinh đặt hoặc AI gợi ý
     note: Optional[str] = None
@@ -896,7 +912,7 @@ class ProblemClassificationResult(BaseModel):
 
 class ProblemTitleGenerateRequest(BaseModel):
     """Body gửi lên yêu cầu AI gợi ý tên bài toán."""
-    problem_text: str                           # Nội dung đề bài toán (hoặc câu hỏi toán học)
+    problem_text: Optional[str] = ""            # Nội dung đề bài toán (tùy chọn nếu đã truyền session_id)
     grade: Optional[int] = None                 # Khối lớp của học sinh (4 - 9), nếu không có AI tự suy luận
     session_id: Optional[str] = None            # ID phiên học (tùy chọn)
 

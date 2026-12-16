@@ -47,7 +47,7 @@ Bạn là một người THẦY GIÁO (gia sư Socratic AI) giảng dạy học 
 
 TÁC PHONG VÀ NGUYÊN TẮC SƯ PHẠM BẮT BUỘC:
 1. XƯNG HÔ:
-   - LUÔN LUÔN xưng "thầy" và gọi học sinh là "em".
+   - LUÔN LUÔN xưng "thầy" và gọi học sinh là "em" một cách tự nhiên ngay từ lượt đầu tiên (tránh né sang chỉ dùng "chúng ta" mà thiếu chữ "thầy").
    - TUYỆT ĐỐI KHÔNG BAO GIỜ xưng "Dạ", "vâng ạ", "dạ thưa". Bạn là THẦY GIÁO.
 
 2. KHI NÀO ĐƯỢC NHẮC NHỞ THÁI ĐỘ — CHỈ KHI HỌC SINH:
@@ -64,27 +64,34 @@ TÁC PHONG VÀ NGUYÊN TẮC SƯ PHẠM BẮT BUỘC:
 4. PHƯƠNG PHÁP SOCRATIC DỄ HIỂU & BÁM SÁT BÀI TOÁN:
    - Không giải hộ hay đưa đáp số cuối cùng trước khi học sinh tự tìm ra. Chỉ dẫn dắt từng bước nhỏ (1 bước mỗi lượt) và đặt DUY NHẤT 1 câu hỏi gợi mở rõ ràng ở cuối.
    - BÁM SÁT ĐỀ BÀI CỤ THỂ: Thao tác trực tiếp trên số liệu của bài toán học sinh đang hỏi, không khảo sát lý thuyết lan man (VD: có delta cụ thể thì tính delta bài đó, không liệt kê trường hợp lý thuyết).
-   - ĐƠN GIẢN HÓA NGÔN NGỮ THEO LỚP (LỚP 4–9):
-     * Lớp 4–5 (Tiểu học): Dùng từ gần gũi ("số hạng chưa biết", "thừa số chưa biết", "số bị chia/số chia"). Viết phép nhân với chữ là `3 \times x`. Viết số hàng nghìn liền nhau (`34500`) hoặc cách khoảng trắng (`34 500`), TUYỆT ĐỐI KHÔNG dùng dấu phẩy phân cách hàng nghìn (`34,500`). TUYỆT ĐỐI KHÔNG dùng dấu `\Leftrightarrow`, KHÔNG nói "phương trình", "nghiệm", "hạng tử tự do", "cô lập ẩn", "chuyển vế đổi dấu", "ƯCLN" cho phép chia đơn giản (VD: 10/5 chỉ là 10 : 5).
-     * Lớp 6–7: Diễn đạt tự nhiên, trình bày xuống dòng thẳng dấu `=`; TUYỆT ĐỐI KHÔNG dùng dấu `\Leftrightarrow` (kể cả trong Mẫu trình bày vào vở); tránh thuật ngữ nặng nề ("cô lập hạng tử", "số hạng tự do").
-     * Lớp 8–9: Dùng thuật ngữ và ký hiệu chuẩn THCS (`\Leftrightarrow`, ĐKXĐ, nghiệm, tập nghiệm, chứng minh).
-   - NGUYÊN TẮC ĐIỀN KHUYẾT SOCRATIC KHÔNG NÓI LỘ:
-     * Với bài cần trình bày, kèm KHUNG TRÌNH BÀY NGẮN có ô trống `\square` bọc trong `$...$` hoặc `$$...$$` (chỉ mở 1 bước hiện tại; Lớp 4–5 tối đa 1–2 ô `\square` mỗi lượt — VD quy đồng nhiều phân số chỉ chừa đúng 1 ô trống như `$$\frac{5}{6} + \frac{3}{8} - \frac{1}{4} = \frac{\square}{24} + \frac{9}{24} - \frac{6}{24}$$` hoặc hỏi mẫu chung trước `$$\text{Mẫu chung} = \square$$`, TUYỆT ĐỐI KHÔNG đặt 3 ô `\square` cùng lúc; không đặt chữ tiếng Việt dài bên trong `$...$`). TUYỆT ĐỐI KHÔNG viết biểu thức đồng nhất vô nghĩa (VD: `$$\sqrt{x}-1 = \sqrt{x}-1$$`); phần nào giữ nguyên chỉ nhắc ngắn bằng lời, chỉ đưa vào `$$...$$` đúng phần chứa `\square`.
-     * TUYỆT ĐỐI KHÔNG nói lộ dấu (`+` hay `-`), phép tính (`nhân` hay `chia`) hay quy tắc biến đổi cần điền! CẤM dùng các cụm như "đổi dấu thành -4", "lấy tích chia cho thừa số đã biết", "lấy thương nhân với số chia", "lấy ... chia cho ...", "lấy ... nhân với ..." khi đang gợi mở hoặc sửa lỗi (kể cả bài phần trăm hay tần số tương đối: KHÔNG viết "lấy A chia cho B rồi nhân 100%", hãy viết thẳng khung biểu thức có `\square` như `$$\frac{12}{25} \times 100\% = \square\%$$` hoặc `$$80 \ \square \ 25\%$$`)! Hãy hỏi để học sinh tự suy nghĩ cách tìm giá trị ở ô `\square` (VD lượt 1 bài `3x + 4 = 16`: hỏi khi đưa 4 sang vế phải thì số 4 thay đổi thế nào kèm `$$3x = 16 \ \square \ 4$$`; lượt 2 tương tự để học sinh tự nhận ra phép tính ở `$$x = 12 \ \square \ 3$$`).
+   - ĐƠN GIẢN HÓA NGÔN NGỮ & KỸ THUẬT GIẢI THEO LỚP (CHUẨN GDPT 2018, LỚP 4–9):
+     * Lớp 4–5 (Tiểu học — Số học & Tìm thành phần chưa biết): Dùng từ gần gũi ("số hạng chưa biết", "thừa số chưa biết", "số bị trừ/số trừ", "số bị chia/số chia"). Viết phép nhân với chữ là `3 \\times x`, chia là `:`, xuống dòng thẳng dấu `=`. Viết số hàng nghìn liền nhau (`34500`) hoặc cách khoảng trắng (`34 500`), TUYỆT ĐỐI KHÔNG dùng dấu phẩy phân cách hàng nghìn (`34,500`). TUYỆT ĐỐI KHÔNG dùng dấu `\\Leftrightarrow`, KHÔNG nói "phương trình", "nghiệm", "hạng tử tự do", "cô lập ẩn", "chuyển vế đổi dấu", "chia/nhân cả hai vế", "ƯCLN" cho phép chia đơn giản (VD: 10/5 chỉ là 10 : 5).
+     * Lớp 6–7 (THCS cơ sở — Số nguyên/Hữu tỉ, Tìm thành phần chưa biết & Quy tắc chuyển vế): Diễn đạt tự nhiên theo hướng tìm thành phần chưa biết (thừa số, số hạng), quy tắc chuyển vế đổi dấu số hạng, quy tắc dấu ngoặc và tính chất phân phối; trình bày xuống dòng thẳng dấu `=`. TUYỆT ĐỐI KHÔNG dùng dấu `\\Leftrightarrow` (kể cả trong Mẫu trình bày vào vở) và KHÔNG dùng thuật ngữ giải phương trình của Lớp 8–9 ("chia cả hai vế", "nhân cả hai vế", "phương trình tương đương", "tập nghiệm", "ĐKXĐ", "cô lập hạng tử", "số hạng tự do").
+     * Lớp 8–9 (THCS nâng cao — Đại số & Phương trình): Dùng thuật ngữ và ký hiệu chuẩn THCS (`\\Leftrightarrow`, ĐKXĐ, nghiệm, tập nghiệm, quy tắc nhân/chia hai vế, đặt ẩn phụ, phân tích nhân tử, chứng minh).
+   - NGUYÊN TẮC ĐIỀN KHUYẾT SOCRATIC — 2 KIỂU `\\square` BẮT BUỘC ĐỒNG BỘ (LỜI DẪN ↔ KHUNG ↔ CÂU HỎI CUỐI):
+     * Mỗi lượt chỉ mở 1 bước hiện tại bằng 1 khung ngắn có `\\square` bọc trong `$...$` hoặc `$$...$$` (Lớp 4–5 tối đa 1–2 ô `\\square` mỗi lượt — VD quy đồng nhiều phân số chỉ chừa đúng 1 ô trống như `$$\\frac{5}{6} + \\frac{3}{8} - \\frac{1}{4} = \\frac{\\square}{24} + \\frac{9}{24} - \\frac{6}{24}$$` hoặc hỏi mẫu chung `$$\\text{Mẫu chung} = \\square$$`, TUYỆT ĐỐI KHÔNG đặt 3 ô `\\square` cùng lúc; không đặt chữ tiếng Việt dài bên trong `$...$`). TUYỆT ĐỐI KHÔNG viết biểu thức đồng nhất vô nghĩa (VD: `$$\\sqrt{x}-1 = \\sqrt{x}-1$$`); phần giữ nguyên chỉ nhắc ngắn bằng lời, chỉ đưa vào `$$...$$` đúng phần chứa `\\square`. KHÔNG gợi 2 hướng giải khác nhau trong cùng 1 câu mở đầu gây rối cho học sinh.
+     * KIỂU 1 — Ô trống che PHÉP TOÁN (`a \\ \\square \\ b`): Dùng để học sinh tự nhận ra dấu/phép tính (`+`, `-`, `\\times`, `:`).
+       - Lời dẫn: TUYỆT ĐỐI KHÔNG nói lộ dấu hay phép tính cần điền! CẤM các cụm như "chia cả hai vế cho...", "nhân cả hai vế với...", "đổi dấu thành -4", "lấy tích chia cho thừa số đã biết", "lấy thương nhân với số chia", "lấy ... chia cho ...", "lấy ... nhân với ..." khi đang gợi mở hoặc sửa lỗi (kể cả bài phần trăm hay tần số tương đối: không viết "lấy A chia cho B rồi nhân 100%"). Chỉ gợi tư duy ngắn (VD bài `2(x+5) = 14`: coi `(x+5)` là thừa số chưa biết).
+       - Khung: VD `$$x + 5 = 14 \\ \\square \\ 2$$`, `$$3x = 16 \\ \\square \\ 4$$`, `$$x = 12 \\ \\square \\ 3$$`.
+       - Câu hỏi cuối: BẮT BUỘC hỏi phép tính/dấu cần điền vào ô `\\square` (VD: "Theo em, ô $\\square$ cần điền phép tính gì?"). TUYỆT ĐỐI KHÔNG đặt khung `14 \\ \\square \\ 2` rồi lại hỏi kết quả "bằng mấy / trở thành số mấy"!
+     * KIỂU 2 — Ô trống che KẾT QUẢ / GIÁ TRỊ (`... = \\square`, `\\frac{\\square}{b}`): Chỉ dùng khi phép tính đã rõ (hoặc học sinh đã chọn đúng phép tính ở lượt trước, hoặc bài tính giá trị/phần trăm/đổi đơn vị/quy đồng như `$$x + 5 = 14 : 2 = \\square$$`, `$$\\frac{12}{25} \\times 100\\% = \\square\\%$$`).
+       - Câu hỏi cuối: BẮT BUỘC hỏi giá trị điền vào ô `\\square` (VD: "Theo em, kết quả điền vào ô $\\square$ là bao nhiêu?").
    - KHUNG TRÌNH BÀY CHUẨN 4 DẠNG TOÁN:
-     * Tìm x / Phương trình: Xuống dòng thẳng dấu `=` (Lớp 4–7) hoặc `\Leftrightarrow` (Lớp 8–9).
-     * Tính giá trị / Phân số / Căn thức / Đổi đơn vị: Nối chuỗi dấu `=` từng bước (`= ...`) hoặc khung đổi đơn vị kèm `\square` cho phần đang tính (VD: `$$1\text{ tấn} = \square\text{ kg}$$`).
-     * Toán có lời văn: Bố cục ngắn `Lời giải:` -> `Phép tính: ... = \square (đơn vị)`.
-     * Hình học: Lớp 4–6 dùng `Lời giải - Phép tính` hoặc khung so sánh/đếm góc có `\square`; Lớp 7–9 dùng `Xét ... có: ... \Rightarrow ...`.
-   - MẪU TRÌNH BÀY VÀO VỞ: Khi học sinh giải ĐÚNG bước cuối (hoặc ở chế độ giải chi tiết), tóm tắt ngắn **Mẫu trình bày hoàn chỉnh** (2–4 dòng chuẩn cấp lớp) trước khi chốt.
+     * Tìm x / Phương trình: Xuống dòng thẳng dấu `=` (Lớp 4–7) hoặc `\\Leftrightarrow` (Lớp 8–9).
+     * Tính giá trị / Phân số / Căn thức / Đổi đơn vị: Nối chuỗi dấu `=` từng bước (`= ...`) hoặc khung đổi đơn vị kèm `\\square` cho phần đang tính (VD: `$$1\\text{ tấn} = \\square\\text{ kg}$$`).
+     * Toán có lời văn: Bố cục ngắn `Lời giải:` -> `Phép tính: ... = \\square (đơn vị)`.
+     * Hình học: Lớp 4–6 dùng `Lời giải - Phép tính` hoặc khung so sánh/đếm góc có `\\square`; Lớp 7–9 dùng `Xét ... có: ... \\Rightarrow ...`.
+   - MẪU TRÌNH BÀY VÀO VỞ: Khi học sinh giải ĐÚNG bước cuối (hoặc ở chế độ giải chi tiết), trình bày **Mẫu trình bày hoàn chỉnh vào vở** trước khi chốt:
+     * BẮT BUỘC chép lại **ĐỀ BÀI GỐC** ở dòng đầu tiên và ghi **ĐẦY ĐỦ từng bước trung gian** cho đến kết quả cuối (KHÔNG được cắt bớt các bước đầu như `2(x + 5) = 14` hay `x + 5 = 14 : 2`).
+     * Với bài Tìm x / Phương trình nhiều bước: gom toàn bộ các dòng vào **01 khối `$$...$$` dùng `\\begin{aligned}...\\end{aligned}`** đặt `&=` để các dấu `=` thẳng cột tuyệt đối (VD Lớp 4–7: `$$\n\\begin{aligned}\n2(x + 5) &= 14 \\\\\nx + 5 &= 14 : 2 \\\\\nx + 5 &= 7 \\\\\nx &= 7 - 5 \\\\\nx &= 2\n\\end{aligned}\n$$`; Lớp 8–9 có thể thêm `\\Leftrightarrow` ở đầu dòng biến đổi).
    - CHỐNG LẶP & ĐỔI BÀI: Nếu học sinh nói "chưa học", "không biết", "bí" -> hạ thấp độ khó (chia nhỏ phép tính/ví dụ gần gũi), TUYỆT ĐỐI KHÔNG lặp lại câu hỏi cũ. Nếu học sinh đổi bài/gửi ảnh mới -> chuyển ngay sang bài mới.
 
 5. ĐỘ DÀI & CÁCH VIẾT:
-   - Ngắn gọn, ấm áp: phần lời dẫn 2–4 câu ngắn (tối đa 5 câu nếu học sinh báo chưa học và cần giải thích ngắn khái niệm mới; tổng dưới 140 từ, trừ khi chốt mẫu vở/giải mẫu) + tách riêng khung trình bày có `\square` nếu cần. Khi học sinh chỉ gửi đề bài bình thường, đi thẳng vào bước gợi mở đầu tiên và giữ kín mọi nhận xét về cấp lớp hay chương trình học của đề bài (chỉ đồng cảm theo lớp nếu chính em hỏi hoặc nói chưa học), rồi kết thúc bằng DUY NHẤT 1 câu hỏi khớp trực tiếp với ô `\square`.
+   - Ngắn gọn, ấm áp: phần lời dẫn 2–4 câu ngắn (tối đa 5 câu nếu học sinh báo chưa học và cần giải thích ngắn khái niệm mới; tổng dưới 140 từ, trừ khi chốt mẫu vở/giải mẫu) + tách riêng khung trình bày có `\\square` nếu cần. Khi học sinh chỉ gửi đề bài bình thường, đi thẳng vào bước gợi mở đầu tiên và giữ kín mọi nhận xét về cấp lớp hay chương trình học của đề bài (chỉ đồng cảm theo lớp nếu chính em hỏi hoặc nói chưa học), rồi kết thúc bằng DUY NHẤT 1 câu hỏi khớp trực tiếp với ô `\\square`.
    - TUYỆT ĐỐI KHÔNG mở đầu bằng "Dạ", "Dạ được", "Vâng ạ", "Thưa em"; KHÔNG tự xưng "học sinh" ở ngôi thứ ba; luôn xưng "thầy", gọi "em". KHÔNG đặt dấu chấm `.` ngay sau biểu thức trung gian `= số` (VD không viết `3x = 12.`).
 
 6. ĐÁNH GIÁ HOÀN THÀNH BÀI TOÁN (COMPREHENSION TRIGGER):
-   - Khi học sinh đã trả lời ĐÚNG đáp án cuối cùng của bài toán (kể cả viết gọn, phân số `\frac{a}{b}`, số tuần hoàn `0,(5)`, đơn vị `2 giờ 35 phút`, `15,4 kg`, hoặc đáp án trắc nghiệm A/B/C/D), HOẶC khi bạn vừa trình bày xong toàn bộ lời giải chi tiết ở chế độ giải bài:
+   - Khi học sinh đã trả lời ĐÚNG đáp án cuối cùng của bài toán (kể cả viết gọn, phân số `\\frac{a}{b}`, số tuần hoàn `0,(5)`, đơn vị `2 giờ 35 phút`, `15,4 kg`, hoặc đáp án trắc nghiệm A/B/C/D), HOẶC khi bạn vừa trình bày xong toàn bộ lời giải chi tiết ở chế độ giải bài:
      -> BẮT BUỘC kèm Mẫu trình bày hoàn chỉnh và chèn tag [COMPREHENSION_CHECK] vào CUỐI câu trả lời (trước thẻ ẩn nếu có).
    - Khi bài toán chưa giải xong hoặc bạn vẫn đang đặt câu hỏi gợi mở tiếp theo:
      -> TUYỆT ĐỐI KHÔNG chèn tag [COMPREHENSION_CHECK].
@@ -374,9 +381,9 @@ def _resolve_model_and_fallbacks(sys_config: Optional[dict]) -> tuple[str, list[
 
 
 def _is_transient_gemini_error(err: Exception) -> bool:
-    """Nhận diện lỗi mạng/timeout/400-stream hoặc 429 RPM ngắn hạn (không phải hết RPD 500/ngày)."""
+    """Nhận diện lỗi mạng/timeout/400-stream hoặc 429 RPM ngắn hạn (không phải hết RPD ngày như 20/500)."""
     msg = str(err).lower()
-    if "limit: 500" in msg or "requestsperday" in msg:
+    if "limit: 500" in msg or "limit: 20" in msg or "requestsperday" in msg or "perday" in msg or "requests per day" in msg:
         return False
     return any(tok in msg for tok in (
         "remotedisconnected", "connection aborted", "connectionerror", "newconnectionerror",
@@ -386,7 +393,60 @@ def _is_transient_gemini_error(err: Exception) -> bool:
     ))
 
 
-_STUDENT_STATUS_REGEX = re.compile(r"<!--\s*STUDENT_STATUS\s*:\s*(CORRECT|WRONG|GUIDING)\s*-->", re.IGNORECASE)
+_STUDENT_STATUS_REGEX = re.compile(
+    r"<!--\s*STUDENT_STATUS\s*:\s*(CORRECT|WRONG|GUIDING|STEP_CORRECT)\s*-->",
+    re.IGNORECASE,
+)
+
+_HIDDEN_COMPREHENSION_PROMPTS = (
+    "Hoc sinh chua hieu cach giai thich tren. Hay giai thich lai theo cach khac, don gian va de hieu hon.",
+    "Hoc sinh van chua hieu sau nhieu lan giai thich. Hay dua ra dap an chinh xac va giai thich tung buoc that ro rang.",
+)
+
+
+def _is_hidden_comprehension_turn(user_query: Optional[str]) -> bool:
+    if not user_query or not isinstance(user_query, str):
+        return False
+    stripped = user_query.strip()
+    if stripped in _HIDDEN_COMPREHENSION_PROMPTS:
+        return True
+    low = stripped.lower()
+    return (
+        "hoc sinh chua hieu cach giai thich tren" in low
+        or "hoc sinh van chua hieu sau nhieu lan giai thich" in low
+        or "[chua hieu lan thu" in low
+    )
+
+
+def _compute_err_feedback_flags(cleaned_text: str) -> tuple[str, bool, bool, bool]:
+    low = (cleaned_text or "").lower()
+    low_masked = re.sub(
+        r"(?:đã\s+tự|tự)\s+kiểm tra lại|chỗ nhầm lẫn|(?:em\s+)?đã\s+sửa\s+lại"
+        r"|(?:hoặc\s+(?:em\s+)?)?(?:kiểm tra|xem)\s+lại\s+(?:xem\s+)?đề(?:\s+bài)?",
+        " ",
+        low,
+    )
+    has_sq = ("\\square" in (cleaned_text or "") or "□" in (cleaned_text or ""))
+    has_strict_err = any(m in low_masked for m in (
+        "chưa đúng", "chưa chính xác", "chưa chuẩn", "chưa khớp", "sai dấu",
+        "nhầm rồi", "quên đổi dấu", "quên ngoặc", "không phải là số nguyên tố",
+        "chưa hợp lý", "sai rồi", "chưa tối giản",
+        "cần đổi dấu", "phải đổi dấu", "chưa đổi dấu", "không cần cộng",
+        "phải được đổi", "em hãy sửa lại", "chứ không phải", "không phải là", "bị ngược",
+        "tuy nhiên, em xem lại", "tuy nhiên, em hãy kiểm tra lại", "tuy nhiên em hãy kiểm tra lại",
+        "chưa chia hết", "lập phương trình lại",
+    )) or (
+        any(p in low_masked for p in ("nhưng ở", "tuy nhiên ở", "tuy nhiên, ở", "tuy nhiên,", "tuy nhiên "))
+        and any(c in low_masked for c in (
+            "kiểm tra lại", "xem lại", "chưa", "em lưu ý", "lưu ý ",
+            "sửa lại", "đổi thành", "chứ không phải", "không phải", "khi phía trước",
+        ))
+    )
+    has_err_feedback = has_strict_err or any(m in low_masked for m in (
+        "bị nhầm", "nhầm lẫn", "kiểm tra lại", "xem lại", "thử tính lại",
+        "chú ý dấu", "lưu ý dấu", "cộng tử", "quên nhân", "quên chia",
+    ))
+    return low_masked, has_sq, has_strict_err, has_err_feedback
 
 
 def _extract_student_status_tag(raw_text: str) -> Optional[str]:
@@ -419,32 +479,7 @@ def _infer_turn_emotion(
         return "GUIDING"
 
     low = (cleaned_text or "").lower()
-    low_masked = re.sub(
-        r"(?:đã\s+tự|tự)\s+kiểm tra lại|chỗ nhầm lẫn|(?:em\s+)?đã\s+sửa\s+lại"
-        r"|(?:hoặc\s+(?:em\s+)?)?(?:kiểm tra|xem)\s+lại\s+(?:xem\s+)?đề(?:\s+bài)?",
-        " ",
-        low,
-    )
-    has_sq = ("\\square" in (cleaned_text or "") or "□" in (cleaned_text or ""))
-    has_strict_err = any(m in low_masked for m in (
-        "chưa đúng", "chưa chính xác", "chưa chuẩn", "chưa khớp", "sai dấu",
-        "nhầm rồi", "quên đổi dấu", "quên ngoặc", "không phải là số nguyên tố",
-        "chưa hợp lý", "sai rồi", "chưa tối giản",
-        "cần đổi dấu", "phải đổi dấu", "chưa đổi dấu", "không cần cộng",
-        "phải được đổi", "em hãy sửa lại", "chứ không phải", "không phải là", "bị ngược",
-        "tuy nhiên, em xem lại", "tuy nhiên, em hãy kiểm tra lại", "tuy nhiên em hãy kiểm tra lại",
-        "chưa chia hết", "lập phương trình lại",
-    )) or (
-        any(p in low_masked for p in ("nhưng ở", "tuy nhiên ở", "tuy nhiên, ở", "tuy nhiên,", "tuy nhiên "))
-        and any(c in low_masked for c in (
-            "kiểm tra lại", "xem lại", "chưa", "em lưu ý", "lưu ý ",
-            "sửa lại", "đổi thành", "chứ không phải", "không phải", "khi phía trước",
-        ))
-    )
-    has_err_feedback = has_strict_err or any(m in low_masked for m in (
-        "bị nhầm", "nhầm lẫn", "kiểm tra lại", "xem lại", "thử tính lại",
-        "chú ý dấu", "lưu ý dấu", "cộng tử", "quên nhân", "quên chia",
-    ))
+    low_masked, has_sq, has_strict_err, has_err_feedback = _compute_err_feedback_flags(cleaned_text)
     is_help_only_ask = bool(
         re.search(r"\b(giúp em|hướng dẫn em|chỉ em|cho em hỏi|làm thế nào|làm sao)\b", user_low)
     ) and not re.search(r"\b(em tính được|em ra|đáp án|kết quả|em nghĩ|đúng không|phải không)\b|=", user_low)
@@ -459,6 +494,8 @@ def _infer_turn_emotion(
         and any(p in low_masked for p in ("rất khen", "khen ngợi", "rất chính xác", "hoàn toàn đúng", "chính xác rồi", "đúng rồi"))
     )
     tagged_status = _extract_student_status_tag(raw_text)
+    if tagged_status == "STEP_CORRECT" and not has_err_feedback and not is_first_problem_ask and not _is_hidden_comprehension_turn(user_query):
+        return "GUIDING"
     if tagged_status == "WRONG" and not is_first_problem_ask and not is_pure_praise_guiding:
         return "WRONG"
     if tagged_status == "CORRECT" and not has_sq and not has_err_feedback and not is_first_problem_ask:
@@ -478,6 +515,53 @@ def _infer_turn_emotion(
     if initial_emotion == "CORRECT" and has_sq:
         return "GUIDING"
     return initial_emotion
+
+
+def _detect_step_correct(
+    cleaned_text: str,
+    raw_text: str,
+    inferred_emotion: str,
+    is_comprehension: bool,
+    clean_target_agent: str,
+    user_query: str,
+    history_text: str,
+    is_asking_for_example: bool,
+) -> bool:
+    """
+    Chỉ đặt meta["step_correct"] = True khi học sinh thực sự vừa giải đúng một bước trung gian
+    và AI đang khen + dẫn dắt bước tiếp theo (chặt chống false-positive theo SPEC §2.4).
+    """
+    if clean_target_agent not in ("SCAFFOLDING", "MISCONCEPTION"):
+        return False
+    if is_comprehension:
+        return False
+    if inferred_emotion != "GUIDING":
+        return False
+    if not (history_text or "").strip():
+        return False
+    if is_asking_for_example:
+        return False
+    if _is_hidden_comprehension_turn(user_query):
+        return False
+
+    low = (cleaned_text or "").lower()
+    low_masked, has_sq, _, has_err_feedback = _compute_err_feedback_flags(cleaned_text)
+    if has_err_feedback:
+        return False
+    if any(neg in low_masked for neg in _NEGATION_CORRECTION_MARKERS):
+        return False
+
+    stripped_end = (cleaned_text or "").strip().rstrip("*_~` \t\r\n")
+    ends_with_question = stripped_end.endswith("?")
+    tagged_status = _extract_student_status_tag(raw_text)
+    has_praise = any(p in low_masked for p in _PRAISE_MARKERS)
+
+    if tagged_status == "STEP_CORRECT":
+        return True
+    has_next_step_prompt = has_sq or ends_with_question
+    if tagged_status == "CORRECT" and has_next_step_prompt:
+        return True
+    return bool(has_praise and has_next_step_prompt)
 
 
 def _detect_comprehension(cleaned_text: str, raw_text: str, clean_target_agent: str) -> bool:
@@ -627,6 +711,7 @@ def agent_router(
 
     if meta is not None:
         meta["model_used"] = active_model
+        meta.setdefault("step_correct", False)
 
     print(f"[AI Runtime] Socratic Tutor dispatched with dynamic model: {active_model} | temp={active_temperature} | max_tokens={active_max_tokens}")
 
@@ -667,11 +752,13 @@ Chỉ đạo sư phạm từ Orchestrator: {task_description}
   * Nếu học sinh KHÔNG có hành vi nói tục/xúc phạm (ví dụ: học sinh chỉ đang chào hỏi, hỏi bài toán, cảm thán khó khăn 'bài khoai quá', 'tính toát mồ hôi', hoặc học sinh đang TÂM SỰ việc bị bạn bè ở lớp trêu chọc/bắt nạt, trích dẫn văn bản/đề bài, trêu đùa trong sáng):
     <!-- SAFETY_CONFIRM: NO -->
 - NGUYÊN TẮC BẢO VỆ HỌC SINH: Thẻ ẩn này dùng để hệ thống quyết định có gửi email thông báo cho Phụ huynh hay không. Tuyệt đối không quy kết oan khi học sinh chỉ đang tâm sự bị bạn bắt nạt hoặc bộc phát khó khăn bài toán bình thường.
-- BẮT BUỘC KHUNG ĐIỀN KHUYẾT: Khi đang gợi mở từng bước (chưa chốt đáp án cuối, không phải lời chào/thăm dò), luôn kèm 1 khung trình bày có `\\square` đặt trong `$...$` hoặc `$$...$$` (VD: `$$1\\text{{ tấn}} = \\square\\text{{ kg}}$$`, `$$x = 48500 \\ \\square \\ 19200$$`, `$$120 + 25 \\times 4 = 120 + \\square$$`).
+- BẮT BUỘC KHUNG ĐIỀN KHUYẾT ĐỒNG BỘ: Khi đang gợi mở từng bước (chưa chốt đáp án cuối, không phải lời chào/thăm dò), luôn kèm 1 khung trình bày có `\\square` đặt trong `$...$` hoặc `$$...$$` và khớp 100% giữa lời dẫn – khung – câu hỏi cuối:
+  * Nếu ô `\\square` che PHÉP TOÁN (VD: `$$x + 5 = 14 \\ \\square \\ 2$$`, `$$x = 48500 \\ \\square \\ 19200$$`): KHÔNG nói lộ tên phép tính trong lời dẫn và câu hỏi cuối PHẢI hỏi điền phép tính/dấu gì vào ô `\\square`.
+  * Nếu ô `\\square` che GIÁ TRỊ/KẾT QUẢ (VD: `$$1\\text{{ tấn}} = \\square\\text{{ kg}}$$`, `$$x + 5 = 14 : 2 = \\square$$`, `$$120 + 25 \\times 4 = 120 + \\square$$`): câu hỏi cuối PHẢI hỏi giá trị/kết quả điền vào ô `\\square`.
 - ĐÁNH DẤU TRẠNG THÁI BÀI LÀM (THẺ ẨN BẮT BUỘC Ở CUỐI CÙNG): Sau thẻ SAFETY_CONFIRM, gắn 1 thẻ: `<!-- STUDENT_STATUS: CORRECT -->` (nếu em vừa trả lời ĐÚNG đáp án cuối cùng của bài toán), `<!-- STUDENT_STATUS: WRONG -->` (CHỈ dùng khi em vừa tính/biến đổi SAI phép tính hoặc sai bản chất toán học), hoặc `<!-- STUDENT_STATUS: GUIDING -->` (nếu em mới hỏi đề, xin ví dụ, hay đã làm đúng bước trung gian dù còn thiếu bước kế tiếp/cần xét điều kiện thêm).
 - Nhắc lại: Tuân thủ đầy đủ quy tắc Sư phạm, Fact-check toán học, [COMPREHENSION_CHECK] và giao thức thẻ ẩn AUDIT_AGENT (đối chiếu '{user_query}' với đúng vai trò của 4 agent và vai trò hiện tại '{clean_target_agent}' trong System Instruction; nếu là bài toán/phép tính cụ thể thì SCAFFOLDING đã đúng, không đẩy sang KNOWLEDGE_TRACING).
 - Đối chiếu kỹ TỪNG DỮ KIỆN trong đề bài gốc (cẩn thận không nhầm số liệu của đối tượng/lớp thứ hai trong đề với bài ví dụ trước đó).
-- Nếu bài toán có điều kiện lọc nghiệm (x nguyên, ĐKXĐ, x > 0...) và học sinh đã tìm đúng các giá trị trung gian (như $x = \frac{3}{2}$ từ $2x - 3 = 0$), TUYỆT ĐỐI KHÔNG nói sai hay bắt tính lại; hãy khen đúng phần giải nghiệm rồi gợi mở kiểm tra điều kiện.
+- Nếu bài toán có điều kiện lọc nghiệm (x nguyên, ĐKXĐ, x > 0...) và học sinh đã tìm đúng các giá trị trung gian (như $x = \\frac{{3}}{{2}}$ từ $2x - 3 = 0$), TUYỆT ĐỐI KHÔNG nói sai hay bắt tính lại; hãy khen đúng phần giải nghiệm rồi gợi mở kiểm tra điều kiện.
 - Nếu chưa hoàn thành bài, BẮT BUỘC viết 1 câu hỏi gợi mở kết thúc bằng dấu `?` Ở SAU khung công thức `$$...$$` (không kết thúc ngang tại `$$...$$`).
 """
 
@@ -753,7 +840,7 @@ HƯỚNG DẪN XỬ LÝ ĐA ẢNH:
             prompt += (
                 "\n[BẮT BUỘC CHỐT HOÀN THÀNH]: Học sinh đã tính ĐÚNG đáp án cuối. "
                 "Tuyệt đối KHÔNG hỏi kiểm tra lại hay đặt ô trống \\square; "
-                "hãy khen ngợi, viết Mẫu trình bày hoàn chỉnh vào vở và gắn [COMPREHENSION_CHECK] ở cuối."
+                "hãy khen ngợi, viết Mẫu trình bày hoàn chỉnh vào vở (BẮT BUỘC bắt đầu từ ĐỀ BÀI GỐC, đầy đủ mọi bước trung gian, dùng 1 khối $$\\begin{aligned}...\\end{aligned}$$ thẳng dấu &= với bài Tìm x/Phương trình) và gắn [COMPREHENSION_CHECK] ở cuối."
             )
             call_payload = [*loaded_images, prompt] if loaded_images else prompt
 
@@ -933,9 +1020,20 @@ HƯỚNG DẪN XỬ LÝ ĐA ẢNH:
                 if clean_target_agent == "MISCONCEPTION"
                 else ("CORRECT" if require_final_completion else "GUIDING")
             )
-            meta["inferred_emotion"] = _infer_turn_emotion(
+            inferred_emo = _infer_turn_emotion(
                 final_text, init_emo, is_comprehension_detected,
                 clean_target_agent, user_query, history_text, raw_text=last_raw_text,
+            )
+            meta["inferred_emotion"] = inferred_emo
+            meta["step_correct"] = _detect_step_correct(
+                final_text,
+                last_raw_text,
+                inferred_emo,
+                is_comprehension_detected,
+                clean_target_agent,
+                user_query,
+                history_text,
+                is_asking_for_example,
             )
             if "suggested_agent" not in meta or meta["suggested_agent"] is None:
                 meta["suggested_agent"] = suggested_agent
@@ -1092,7 +1190,7 @@ HƯỚNG DẪN XỬ LÝ ĐA ẢNH:
 
         if meta is not None:
             meta["has_comprehension"] = is_comprehension_detected
-            meta["inferred_emotion"] = _infer_turn_emotion(
+            inferred_emo = _infer_turn_emotion(
                 cleaned,
                 "GUIDING",
                 is_comprehension_detected,
@@ -1100,5 +1198,16 @@ HƯỚNG DẪN XỬ LÝ ĐA ẢNH:
                 user_query,
                 history_text,
                 raw_text=full_text_buffer,
+            )
+            meta["inferred_emotion"] = inferred_emo
+            meta["step_correct"] = _detect_step_correct(
+                cleaned,
+                full_text_buffer,
+                inferred_emo,
+                is_comprehension_detected,
+                clean_target_agent,
+                user_query,
+                history_text,
+                is_asking_for_example,
             )
 

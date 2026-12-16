@@ -275,7 +275,7 @@ export function ChatWindow({
                 Bắt đầu phiên học mới với SocraticKid
               </h2>
               <p className="text-[#C1762A] max-w-md text-sm leading-relaxed">
-                Hãy đặt câu hỏi về Toán học (Đại số, Hình học, Phương trình...) hoặc bất kỳ bài toán nào bạn đang thắc mắc nhé!
+                Em hãy đặt câu hỏi về Toán học (Đại số, Hình học, Phương trình...) hoặc bất kỳ bài toán nào em đang thắc mắc để thầy hướng dẫn nhé!
               </p>
             </div>
           ) : (

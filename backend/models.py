@@ -154,13 +154,20 @@ class SessionStats(Base):
         index=True
     )
     # Số lần học sinh trả lời sai liên tiếp trong bài toán hiện tại
-    # Reset về 0 khi học sinh trả lời đúng
+    # Chỉ reset khi lưu điểm hoặc chuyển bài mới
     consecutive_wrong_count = Column(Integer, default=0, nullable=False)
+    # Số lần học sinh trả lời sai ở bước gợi ý hiện tại (reset về 0 khi qua bước mới)
+    step_wrong_count = Column(Integer, default=0, nullable=False, server_default="0")
+    # Điểm trừ bước đã tích lũy trong bài toán hiện tại (-1đ lần 1, -3đ lần 2, -5đ lần 3)
+    accumulated_step_penalty = Column(Integer, default=0, nullable=False, server_default="0")
     # Số lần hệ thống đã đưa ra gợi ý (hint) trong bài toán hiện tại
-    # Reset về 0 khi học sinh trả lời đúng
     hint_count = Column(Integer, default=0, nullable=False)
-    # Tổng số lần học sinh bấm "Chưa hiểu" trong toàn session
+    # Tổng số lần học sinh bấm "Chưa hiểu" trong bài toán hiện tại
     not_understood_count = Column(Integer, default=0, nullable=False)
+    # Chế độ dạy học gần nhất trong bài toán hiện tại ("socratic" | "hint" | "reveal")
+    last_teaching_mode = Column(String(32), default="socratic", nullable=False, server_default="socratic")
+    # Thời điểm bắt đầu bài toán hiện tại (bỏ qua tin nhắn chào hỏi / SAFETY)
+    problem_started_at = Column(DateTime(timezone=True), nullable=True)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
 
@@ -250,6 +257,12 @@ class IndependenceScore(Base):
     max_score = Column(Integer, default=100, nullable=False, server_default="100")
     # repeat_warning: Thông điệp cảnh báo bài giải trùng hiển thị cho học sinh
     repeat_warning = Column(String, nullable=True)
+    # Thời gian giải bài (giây) & các khoản phạt chi tiết (R2, R3, R5)
+    solving_time_seconds = Column(Integer, default=0, nullable=False, server_default="0")
+    time_penalty = Column(Integer, default=0, nullable=False, server_default="0")
+    step_penalty = Column(Integer, default=0, nullable=False, server_default="0")
+    reveal_penalty = Column(Integer, default=0, nullable=False, server_default="0")
+    is_reveal = Column(Boolean, default=False, nullable=False, server_default="false")
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
     __table_args__ = (
@@ -294,6 +307,11 @@ class ProblemBookmark(Base):
     attachment_url = Column(String, nullable=True)
     # Tóm tắt đoạn chat (3 tin nhắn USER đầu tiên, giúp học sinh nhớ lại bài)
     chat_summary = Column(String, nullable=True)
+    # Nội dung Thẻ Flashcard thông minh do Gemini (flashcard_model) đúc kết
+    problem_statement = Column(String, nullable=True)
+    key_takeaway = Column(String, nullable=True)
+    final_answer = Column(String, nullable=True)
+    topic_tag = Column(String, nullable=True)
     # Điểm tự lực (Independence Score) tại thời điểm lưu
     independence_score = Column(Integer, nullable=True)
     # Tên bài toán do học sinh tự đặt hoặc AI gợi ý (US 8.2)

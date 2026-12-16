@@ -40,6 +40,100 @@ const HIDDEN_PROMPTS = [
   "Hoc sinh van chua hieu sau nhieu lan giai thich. Hay dua ra dap an chinh xac va giai thich tung buoc that ro rang.",
 ];
 
+interface SseStatsPayload {
+  consecutive_wrong_count?: number;
+  step_wrong_count?: number;
+  accumulated_step_penalty?: number;
+  hint_count?: number;
+  not_understood_count?: number;
+  last_teaching_mode?: string;
+}
+
+interface SsePayload {
+  text?: string;
+  emotion?: string;
+  teaching_mode?: string;
+  emotion_flag?: string;
+  trigger?: string;
+  message?: string;
+  stats?: SseStatsPayload;
+}
+
+interface SseEventHandlers {
+  onOrchestrator?: (data: SsePayload) => void;
+  onMessage?: (data: SsePayload) => void;
+  onAskComprehension?: (data: SsePayload) => void;
+  onDone?: (data: SsePayload) => void;
+}
+
+async function consumeSseStream(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  handlers: SseEventHandlers
+) {
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let currentEvent = "";
+  let eventDataDispatched = false;
+  let isDone = false;
+
+  while (!isDone) {
+    const { value, done } = await reader.read();
+    isDone = done;
+    if (value) {
+      buffer += decoder.decode(value, { stream: true });
+    }
+    if (done) {
+      buffer += decoder.decode();
+    }
+
+    const lines = buffer.split("\n");
+    buffer = done ? "" : (lines.pop() ?? "");
+
+    for (const rawLine of lines) {
+      const line = rawLine.replace(/\r$/, "");
+      if (line === "") {
+        if (currentEvent === "ask_comprehension" && !eventDataDispatched) {
+          handlers.onAskComprehension?.({});
+        }
+        currentEvent = "";
+        eventDataDispatched = false;
+        continue;
+      }
+      if (line.startsWith(":")) {
+        continue;
+      }
+      if (line.startsWith("event:")) {
+        currentEvent = line.slice(6).trim();
+        eventDataDispatched = false;
+        continue;
+      }
+      if (line.startsWith("data:")) {
+        const dataStr = line.slice(5).trim();
+        if (!dataStr) continue;
+        try {
+          const dataObj = JSON.parse(dataStr) as SsePayload;
+          eventDataDispatched = true;
+          if (currentEvent === "orchestrator") {
+            handlers.onOrchestrator?.(dataObj);
+          } else if (currentEvent === "ask_comprehension") {
+            handlers.onAskComprehension?.(dataObj);
+          } else if (currentEvent === "done") {
+            handlers.onDone?.(dataObj);
+          } else {
+            handlers.onMessage?.(dataObj);
+          }
+        } catch {
+          // Ignore parse error on malformed payload
+        }
+      }
+    }
+  }
+
+  if (currentEvent === "ask_comprehension" && !eventDataDispatched) {
+    handlers.onAskComprehension?.({});
+  }
+}
+
 function mapBackendMessages(rawMessages: any[] = []): Message[] {
   return rawMessages
     .map((m: any) => ({
@@ -208,6 +302,11 @@ export default function ChatPage() {
   );
 
   const loadingSessionIdsRef = useRef<Set<string>>(new Set());
+  const activeChatIdRef = useRef<string | null>(activeChatId);
+  useEffect(() => {
+    activeChatIdRef.current = activeChatId;
+  }, [activeChatId]);
+  const isSubmittingComprehensionRef = useRef<boolean>(false);
   const conversationsRef = useRef<Conversation[]>(conversations);
   conversationsRef.current = conversations;
   const accessToken = (session as { access_token?: string } | null)?.access_token;
@@ -303,7 +402,9 @@ export default function ChatPage() {
               // Bỏ qua
             }
           }
+          activeChatIdRef.current = null;
           setActiveChatId(null);
+          setNotUnderstoodCount(0);
         }
       } catch (e) {
         console.error("Lỗi đọc dữ liệu từ Server:", e);
@@ -340,9 +441,33 @@ export default function ChatPage() {
   // Tăng selectedChatKey để ChatWindow nhận biết và scroll xuống tin nhắn mới nhất
   const handleSelectChat = useCallback(
     async (id: string) => {
+      activeChatIdRef.current = id;
       setActiveChatId(id);
+      setNotUnderstoodCount(0);
       setSelectedChatKey((prev) => prev + 1);
       setIsMobileOpen(false);
+
+      const BACKEND_URL =
+        process.env.NEXT_PUBLIC_BACKEND_URL || "http://127.0.0.1:8000";
+
+      if (!id.startsWith("c-")) {
+        void authFetch(`${BACKEND_URL}/chat/stats/${id}`, {
+          headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : undefined,
+        })
+          .then(async (statsRes) => {
+            if (!statsRes.ok) return;
+            const statsData = (await statsRes.json()) as SseStatsPayload;
+            if (
+              activeChatIdRef.current === id &&
+              typeof statsData?.not_understood_count === "number"
+            ) {
+              setNotUnderstoodCount(Math.max(0, statsData.not_understood_count));
+            }
+          })
+          .catch((e) => {
+            console.warn("[handleSelectChat] Lỗi tải stats phiên chat:", e);
+          });
+      }
 
       const target = conversationsRef.current.find((c) => c.id === id);
       if (
@@ -354,8 +479,6 @@ export default function ChatPage() {
       ) {
         loadingSessionIdsRef.current.add(id);
         try {
-          const BACKEND_URL =
-            process.env.NEXT_PUBLIC_BACKEND_URL || "http://127.0.0.1:8000";
           const res = await authFetch(`${BACKEND_URL}/sessions/${id}`, {
             headers: { Authorization: `Bearer ${accessToken}` },
           });
@@ -387,7 +510,9 @@ export default function ChatPage() {
 
   // Handler: Bấm nút "+ new chat" -> chuyển sang khung chat trống
   const handleNewChat = () => {
+    activeChatIdRef.current = null;
     setActiveChatId(null);
+    setNotUnderstoodCount(0);
     setIsMobileOpen(false);
   };
 
@@ -398,7 +523,9 @@ export default function ChatPage() {
     setConversations(updated);
     if (activeChatId === id) {
       // Sau khi xóa → quay về New Chat trống thay vì load chat khác
+      activeChatIdRef.current = null;
       setActiveChatId(null);
+      setNotUnderstoodCount(0);
     }
 
     // 2. Gọi API để xóa trên Database (bỏ qua nếu là session tạm client chưa lưu DB)
@@ -436,6 +563,51 @@ export default function ChatPage() {
     }
   };
 
+  const parseResponseErrorAndRateLimit = useCallback(async (response: Response) => {
+    let errMsg = `Lỗi từ máy chủ (${response.status})`;
+    let retryAfterSec = 0;
+    try {
+      const errData = await response.json();
+      if (errData?.detail) {
+        if (typeof errData.detail === "string") {
+          errMsg = errData.detail;
+        } else if (errData.detail.message) {
+          errMsg = errData.detail.message;
+        } else {
+          errMsg = JSON.stringify(errData.detail);
+        }
+        if (errData.detail.retry_after_seconds) {
+          retryAfterSec = Number(errData.detail.retry_after_seconds);
+        }
+      } else if (errData?.message) {
+        errMsg = errData.message;
+      }
+      if (!retryAfterSec && errData?.retry_after_seconds) {
+        retryAfterSec = Number(errData.retry_after_seconds);
+      }
+    } catch {
+      // ignore
+    }
+
+    const retryHeader = response.headers.get("Retry-After");
+    if (retryHeader) {
+      retryAfterSec = Math.max(retryAfterSec, parseInt(retryHeader, 10) || 0);
+    }
+
+    if (response.status === 429) {
+      if (retryAfterSec > 0) {
+        setRateLimitCooldown(retryAfterSec);
+      }
+      if (errMsg === `Lỗi từ máy chủ (${response.status})`) {
+        errMsg = retryAfterSec > 0
+          ? `Em thao tác quá nhanh, vui lòng đợi ${retryAfterSec} giây rồi thử lại nhé!`
+          : "Hệ thống đang bận hoặc em thao tác quá nhanh, vui lòng đợi một lát rồi thử lại nhé!";
+      }
+    }
+
+    return errMsg;
+  }, []);
+
   // US4.1 & US6.1 & US8.1 - Handler: Hoc sinh nhan "Da hieu"
   // 1. An ngay lap tuc 2 nut "Da hieu / Chua hieu"
   // 2. Hien thi bubble "SocraticKid dang nghi" (isTyping = true) trong khi Backend goi Gemini phan loai va sinh ten
@@ -443,18 +615,20 @@ export default function ChatPage() {
   //    - Neu la bai trung lap (EXACT_DUPLICATE / is_duplicate): Hien loi nhac bai da giai roi, khong tang so bai hoan thanh
   //    - Neu la bai moi: Hien tin nhan chuc mung, doi cam xuc Cu "correct", nhay so bai + 1 bai va mo khoa huy hieu
   const handleUnderstood = async () => {
-    const prevNotUnderstoodCount = notUnderstoodCount;
+    if (isTyping || isSubmittingComprehensionRef.current) return;
+    const targetChatId = activeChatId;
+    if (!targetChatId) return;
+
+    isSubmittingComprehensionRef.current = true;
     setNotUnderstoodCount(0);
     console.log("[US4.1, US6.1, US8.1] Hoc sinh nhan Da hieu -> An nut, hien Socratic dang nghi...");
-
-    if (!activeChatId) return;
 
     const feedbackMsgId = `feedback-${Date.now()}`;
 
     // 1. Cập nhật state ngay lập tức: Ẩn 2 nút & Chèn bong bóng SocraticKid đang nghĩ (content: "")
     setConversations((prev) =>
       prev.map((c) =>
-        c.id === activeChatId
+        c.id === targetChatId
           ? {
             ...c,
             messages: [
@@ -488,7 +662,7 @@ export default function ChatPage() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          session_id: activeChatId,
+          session_id: targetChatId,
           understood: true,
         }),
       });
@@ -511,7 +685,7 @@ export default function ChatPage() {
 
           setConversations((prev) =>
             prev.map((c) =>
-              c.id === activeChatId
+              c.id === targetChatId
                 ? {
                   ...c,
                   messages: c.messages.map((m) =>
@@ -554,7 +728,7 @@ export default function ChatPage() {
 
           setConversations((prev) =>
             prev.map((c) =>
-              c.id === activeChatId
+              c.id === targetChatId
                 ? {
                   ...c,
                   messages: c.messages.map((m) =>
@@ -586,12 +760,12 @@ export default function ChatPage() {
             );
 
             // T7.18 (US 7.2): Nếu đạt 100 điểm tự lập -> Mở khóa huy hiệu "Tự lập nhí" (hiện 1 lần duy nhất)
-            if (resData.independence.score === 100 || prevNotUnderstoodCount === 0) {
+            if (resData?.independence?.score === 100) {
               triggerUnlockBadge("independence_100");
             }
 
             // T7.18 (US 7.2): Nếu bài toán có kèm ảnh bài tập -> Mở khóa huy hiệu "Thám Tử Hình Ảnh" (hiện 1 lần duy nhất)
-            const currentConv = conversations.find((c) => c.id === activeChatId);
+            const currentConv = conversations.find((c) => c.id === targetChatId);
             const hasImageInSession = Boolean(
               currentImages.length > 0 ||
               currentConv?.messages.some((m) => Boolean(m.attachment_url))
@@ -607,7 +781,7 @@ export default function ChatPage() {
       // Fallback khi lỗi mạng: hiện thông báo chúc mừng mặc định
       setConversations((prev) =>
         prev.map((c) =>
-          c.id === activeChatId
+          c.id === targetChatId
             ? {
               ...c,
               messages: c.messages.map((m) =>
@@ -627,13 +801,18 @@ export default function ChatPage() {
       );
     } finally {
       setIsTyping(false);
+      isSubmittingComprehensionRef.current = false;
     }
   };
 
   // US4.1 - Trigger AI giai thich lai (AN, khong them tin nhan user vao UI)
   // Nhan tham so prompt de tai su dung cho ca lan 1 (giai thich lai) va lan 5+ (dua dap an)
-  const triggerSilentReexplain = async (conversationId: string, prompt: string) => {
-    if (!conversationId || isTyping) return;
+  const triggerSilentReexplain = async (
+    conversationId: string,
+    prompt: string,
+    bypassTypingCheck = false,
+  ) => {
+    if (!conversationId || (!bypassTypingCheck && isTyping)) return;
     setIsTyping(true);
     const botMessageId = (Date.now() + 1).toString();
     const initialBotMsg: Message = {
@@ -676,77 +855,110 @@ export default function ChatPage() {
           grade_level: gradeLevel ? Number(gradeLevel) : undefined,
         }),
       });
+      if (!response.ok) {
+        const errMsg = await parseResponseErrorAndRateLimit(response);
+        throw new Error(errMsg);
+      }
       if (!response.body) throw new Error("No stream");
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder();
       let aiText = "";
       let lastEmotion: string | undefined = undefined;
       let isAnswerRevealedFlag = true;
-      let isDone = false;
-      while (!isDone) {
-        const { value, done } = await reader.read();
-        isDone = done;
-        if (value) {
-          const chunkStr = decoder.decode(value, { stream: true });
-          for (const line of chunkStr.split("\n")) {
-            if (line.startsWith("event: ask_comprehension")) {
-              isAnswerRevealedFlag = true;
-            }
-            if (line.startsWith("data: ")) {
-              const dataStr = line.slice(6).trim();
-              if (!dataStr || dataStr === "{}") continue;
-              try {
-                const dataObj = JSON.parse(dataStr);
-                if (dataObj.text) {
-                  aiText += dataObj.text;
-                }
-                if (dataObj.emotion) {
-                  lastEmotion = dataObj.emotion;
-                }
-                if (dataObj.text || dataObj.emotion || isAnswerRevealedFlag) {
-                  setConversations((prev) =>
-                    prev.map((c) =>
-                      c.id === conversationId
-                        ? {
-                          ...c,
-                          messages: c.messages.map((m) =>
-                            m.id === botMessageId
-                              ? {
-                                ...m,
-                                content: aiText,
-                                emotion: lastEmotion,
-                                isAnswerRevealed: isAnswerRevealedFlag,
-                              }
-                              : m,
-                          ),
-                        }
-                        : c,
-                    ),
-                  );
-                }
-              } catch {
-                /* ignore parse error */
+
+      const updateBotMessage = () => {
+        setConversations((prev) =>
+          prev.map((c) =>
+            c.id === conversationId
+              ? {
+                ...c,
+                messages: c.messages.map((m) =>
+                  m.id === botMessageId
+                    ? {
+                      ...m,
+                      content: aiText,
+                      emotion: lastEmotion,
+                      isAnswerRevealed: isAnswerRevealedFlag,
+                    }
+                    : m,
+                ),
               }
-            }
-          }
+              : c,
+          ),
+        );
+      };
+
+      const syncStats = (stats?: SseStatsPayload) => {
+        if (
+          typeof stats?.not_understood_count === "number" &&
+          activeChatIdRef.current === conversationId
+        ) {
+          setNotUnderstoodCount(Math.max(0, stats.not_understood_count));
         }
-      }
-    } catch (error) {
+      };
+
+      await consumeSseStream(response.body.getReader(), {
+        onOrchestrator: (dataObj) => {
+          syncStats(dataObj.stats);
+        },
+        onMessage: (dataObj) => {
+          let changed = false;
+          if (dataObj.text) {
+            aiText += dataObj.text;
+            changed = true;
+          }
+          if (dataObj.emotion) {
+            lastEmotion = dataObj.emotion;
+            changed = true;
+          }
+          if (changed) {
+            updateBotMessage();
+          }
+        },
+        onAskComprehension: (dataObj) => {
+          isAnswerRevealedFlag = true;
+          syncStats(dataObj.stats);
+          updateBotMessage();
+        },
+        onDone: (dataObj) => {
+          let changed = false;
+          if (dataObj.text) {
+            aiText += dataObj.text;
+            changed = true;
+          }
+          if (dataObj.emotion) {
+            lastEmotion = dataObj.emotion;
+            changed = true;
+          }
+          if (changed) {
+            updateBotMessage();
+          }
+        },
+      });
+    } catch (error: unknown) {
       console.error("[US4.1] Loi goi lai AI:", error);
       const errMsg: Message = {
-        id: Date.now().toString(),
+        id: botMessageId,
         role: "assistant",
-        content: "Xin loi, khong the ket noi lai may chu.",
+        content:
+          error instanceof Error && error.message
+            ? error.message
+            : "Xin loi, khong the ket noi lai may chu.",
+        isAnswerRevealed: true,
       };
       setConversations((prev) =>
         prev.map((c) =>
           c.id === conversationId
-            ? { ...c, messages: [...c.messages, errMsg] }
+            ? {
+              ...c,
+              messages: c.messages.some((m) => m.id === botMessageId)
+                ? c.messages.map((m) => (m.id === botMessageId ? errMsg : m))
+                : [...c.messages, errMsg],
+            }
             : c,
         ),
       );
     } finally {
       setIsTyping(false);
+      lastAiFinishedAtRef.current = Date.now();
     }
   };
 
@@ -755,42 +967,62 @@ export default function ChatPage() {
   // - Lan 2-4: Hien o nhap de hoc sinh tu giai thich phan chua hieu
   // - Lan 5+: AI dua ra dap an truc tiep va giai thich tung buoc (prompt ngam)
   const MAX_NOT_UNDERSTOOD = 5;
-  const handleNotUnderstood = () => {
-    if (isTyping) return;
-    const newCount = notUnderstoodCount + 1;
-    setNotUnderstoodCount(newCount);
+  const handleNotUnderstood = async () => {
+    if (isTyping || isSubmittingComprehensionRef.current) return;
+    const targetChatId = activeChatId;
+    isSubmittingComprehensionRef.current = true;
+    setIsTyping(true);
 
-    if (activeChatId) {
-      // US6.1: Ghi nhận phản hồi "Chưa hiểu" lên backend để trừ điểm tự lực theo barem (-15đ)
-      const BACKEND_URL =
-        process.env.NEXT_PUBLIC_BACKEND_URL || "http://127.0.0.1:8000";
-      // T6.13: dùng authFetch để tự refresh khi SESSION_STALE
-      authFetch(`${BACKEND_URL}/chat/comprehension`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          session_id: activeChatId,
-          understood: false,
-        }),
-      }).catch((err) => {
-        console.warn("[US6.1] Lỗi gửi feedback Chưa hiểu:", err);
-      });
-    }
+    try {
+      let nextCount = notUnderstoodCount + 1;
+      setNotUnderstoodCount((prev) => Math.max(prev + 1, nextCount));
 
-    if (newCount === 1 && activeChatId) {
-      // Lan 1: Yeu cau AI giai thich lai theo cach khac
-      triggerSilentReexplain(
-        activeChatId,
-        "Hoc sinh chua hieu cach giai thich tren. Hay giai thich lai theo cach khac, don gian va de hieu hon."
-      );
-    } else if (newCount >= MAX_NOT_UNDERSTOOD && activeChatId) {
-      // Lan 5+: Hoc sinh van chua hieu -> dua ra dap an chinh xac
-      triggerSilentReexplain(
-        activeChatId,
-        "Hoc sinh van chua hieu sau nhieu lan giai thich. Hay dua ra dap an chinh xac va giai thich tung buoc that ro rang."
-      );
+      if (targetChatId) {
+        // R3: Ghi nhận phản hồi "Chưa hiểu" lên backend (-5đ/lần; >=5 lần trừ 40đ)
+        // Await trước khi gọi triggerSilentReexplain để DB cập nhật not_understood_count và last_teaching_mode="reveal"
+        try {
+          const BACKEND_URL =
+            process.env.NEXT_PUBLIC_BACKEND_URL || "http://127.0.0.1:8000";
+          // T6.13: dùng authFetch để tự refresh khi SESSION_STALE
+          const res = await authFetch(`${BACKEND_URL}/chat/comprehension`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              session_id: targetChatId,
+              understood: false,
+            }),
+          });
+          if (res.ok) {
+            const data = (await res.json()) as { stats?: SseStatsPayload };
+            const backendCount = data?.stats?.not_understood_count;
+            if (typeof backendCount === "number" && backendCount >= 0) {
+              nextCount = Math.max(nextCount, backendCount);
+              if (activeChatIdRef.current === targetChatId) {
+                setNotUnderstoodCount((prev) => Math.max(prev, backendCount));
+              }
+            }
+          }
+        } catch (err) {
+          console.warn("[US6.1] Lỗi gửi feedback Chưa hiểu:", err);
+        }
+
+        if (activeChatIdRef.current !== targetChatId) {
+          return;
+        }
+
+        if (nextCount === 1) {
+          // Lan 1: Yeu cau AI giai thich lai theo cach khac (bypassTypingCheck=true de khong bi isTyping tu chan)
+          await triggerSilentReexplain(targetChatId, HIDDEN_PROMPTS[0], true);
+        } else if (nextCount >= MAX_NOT_UNDERSTOOD) {
+          // Lan 5+: Hoc sinh van chua hieu -> dua ra dap an chinh xac
+          await triggerSilentReexplain(targetChatId, HIDDEN_PROMPTS[1], true);
+        }
+        // Lan 2-4: Chi hien o nhap (xu ly o UnderstandingButtons, khong can goi AI)
+      }
+    } finally {
+      setIsTyping(false);
+      isSubmittingComprehensionRef.current = false;
     }
-    // Lan 2-4: Chi hien o nhap (xu ly o UnderstandingButtons, khong can goi AI)
   };
 
   // Hàm xử lý phản hồi từ AI (có xử lý lỗi mạng & trạng thái tin nhắn)
@@ -818,6 +1050,7 @@ export default function ChatPage() {
     }
 
     setIsTyping(true);
+    const botMessageId = (Date.now() + 1).toString();
 
     try {
       setConversations((prev) =>
@@ -833,7 +1066,6 @@ export default function ChatPage() {
         ),
       );
 
-      const botMessageId = (Date.now() + 1).toString();
       const initialBotMsg: Message = {
         id: botMessageId,
         role: "assistant",
@@ -880,110 +1112,101 @@ export default function ChatPage() {
       });
 
       if (!response.ok) {
-        let errMsg = `Lỗi từ máy chủ (${response.status})`;
-        let retryAfterSec = 0;
-        try {
-          const errData = await response.json();
-          if (errData?.detail) {
-            if (typeof errData.detail === "string") {
-              errMsg = errData.detail;
-            } else if (errData.detail.message) {
-              errMsg = errData.detail.message;
-            } else {
-              errMsg = JSON.stringify(errData.detail);
-            }
-            if (errData.detail.retry_after_seconds) {
-              retryAfterSec = Number(errData.detail.retry_after_seconds);
-            }
-          }
-        } catch {
-          // ignore
-        }
-
-        const retryHeader = response.headers.get("Retry-After");
-        if (retryHeader) {
-          retryAfterSec = Math.max(retryAfterSec, parseInt(retryHeader, 10) || 0);
-        }
-
-        // US 11.1 (AC 1 & AC 3): Tự động khóa mờ nút gửi và kích hoạt đồng hồ đếm lùi thời gian thực
-        if (response.status === 429 && retryAfterSec > 0) {
-          setRateLimitCooldown(retryAfterSec);
-        }
-
+        const errMsg = await parseResponseErrorAndRateLimit(response);
         throw new Error(errMsg);
       }
 
       if (!response.body) throw new Error("Không có phản hồi từ server");
 
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder();
       let aiText = "";
       let lastEmotion: string | undefined = undefined;
       let isAnswerRevealedFlag = false;
-      let isDone = false;
 
-      while (!isDone) {
-        const { value, done } = await reader.read();
-        isDone = done;
-        if (value) {
-          const chunkStr = decoder.decode(value, { stream: true });
-          const lines = chunkStr.split("\n");
-          for (const line of lines) {
-            if (line.startsWith("event: ask_comprehension")) {
-              isAnswerRevealedFlag = true;
-            }
-            if (line.startsWith("data: ")) {
-              const dataStr = line.slice(6).trim();
-              if (dataStr === "" || dataStr === "{}") continue;
-              try {
-                const dataObj = JSON.parse(dataStr);
-                if (dataObj.text) {
-                  aiText += dataObj.text;
-                }
-                // Parse emotion nếu server trả về
-                if (dataObj.emotion) {
-                  lastEmotion = dataObj.emotion;
-                }
-                // Cập nhật message với cả text, emotion, và cờ isAnswerRevealed mới nhất
-                if (dataObj.text || dataObj.emotion || isAnswerRevealedFlag) {
-                  setConversations((prev) =>
-                    prev.map((c) =>
-                      c.id === targetConversationId
-                        ? {
-                          ...c,
-                          messages: c.messages.map((m) =>
-                            m.id === botMessageId
-                              ? {
-                                ...m,
-                                content: aiText,
-                                emotion: lastEmotion,
-                                isAnswerRevealed: isAnswerRevealedFlag,
-                              }
-                              : m,
-                          ),
-                        }
-                        : c,
-                    ),
-                  );
-                }
-              } catch {
-                // Ignore parse error on partial chunks
+      const updateBotMessage = () => {
+        setConversations((prev) =>
+          prev.map((c) =>
+            c.id === targetConversationId
+              ? {
+                ...c,
+                messages: c.messages.map((m) =>
+                  m.id === botMessageId
+                    ? {
+                      ...m,
+                      content: aiText,
+                      emotion: lastEmotion,
+                      isAnswerRevealed: isAnswerRevealedFlag,
+                    }
+                    : m,
+                ),
               }
-            }
-          }
+              : c,
+          ),
+        );
+      };
+
+      const syncStats = (stats?: SseStatsPayload) => {
+        if (
+          typeof stats?.not_understood_count === "number" &&
+          activeChatIdRef.current === targetConversationId
+        ) {
+          setNotUnderstoodCount(Math.max(0, stats.not_understood_count));
         }
-      }
+      };
+
+      await consumeSseStream(response.body.getReader(), {
+        onOrchestrator: (dataObj) => {
+          syncStats(dataObj.stats);
+        },
+        onMessage: (dataObj) => {
+          let changed = false;
+          if (dataObj.text) {
+            aiText += dataObj.text;
+            changed = true;
+          }
+          if (dataObj.emotion) {
+            lastEmotion = dataObj.emotion;
+            changed = true;
+          }
+          if (changed) {
+            updateBotMessage();
+          }
+        },
+        onAskComprehension: (dataObj) => {
+          isAnswerRevealedFlag = true;
+          syncStats(dataObj.stats);
+          updateBotMessage();
+        },
+        onDone: (dataObj) => {
+          let changed = false;
+          if (dataObj.text) {
+            aiText += dataObj.text;
+            changed = true;
+          }
+          if (dataObj.emotion) {
+            lastEmotion = dataObj.emotion;
+            changed = true;
+          }
+          if (changed) {
+            updateBotMessage();
+          }
+        },
+      });
     } catch (error: any) {
       console.error("Lỗi khi kết nối backend:", error);
       const errorMsg: Message = {
-        id: Date.now().toString(),
+        id: botMessageId,
         role: "assistant",
         content: error?.message || "Xin lỗi, đã có lỗi kết nối tới máy chủ.",
       };
       setConversations((prev) =>
         prev.map((c) =>
           c.id === targetConversationId
-            ? { ...c, messages: [...c.messages, errorMsg] }
+            ? {
+              ...c,
+              messages: c.messages.some((m) => m.id === botMessageId)
+                ? c.messages.map((m) => (m.id === botMessageId ? errorMsg : m))
+                : [...c.messages, errorMsg],
+            }
             : c,
         ),
       );
@@ -1030,11 +1253,8 @@ export default function ChatPage() {
       }
     }
 
-    // US4.1: Chi reset dem "Chua hieu" khi hoc sinh tu go tin nhan moi hoan toan,
-    // khong reset khi gui giai thich tu UnderstandingButtons
-    if (!isExplanation) {
-      setNotUnderstoodCount(0);
-    }
+    // Không tự ý reset notUnderstoodCount khi đang ở cùng bài toán;
+    // để backend SSE stats / comprehension quyết định việc reset khi đổi bài hoặc bấm "Đã hiểu"
 
     // Kiểm tra dung lượng ảnh: gửi thông báo khi ảnh quá 5MB
     if (imageFile) {
@@ -1113,7 +1333,9 @@ export default function ChatPage() {
       };
 
       setConversations((prev) => [newConv, ...prev]);
+      activeChatIdRef.current = targetId;
       setActiveChatId(targetId);
+      setNotUnderstoodCount(0);
     } else {
       // Đã có phiên hội thoại: thêm tin nhắn + cập nhật timestamp sidebar
       const nowStr = new Date().toLocaleDateString("vi-VN");

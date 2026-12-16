@@ -152,7 +152,7 @@ def generate_academic_alert_email(
     if not key:
         return _fallback_academic_alert(request_data, "Thiếu cấu hình GEMINI_API_KEY trong môi trường.")
 
-    genai.configure(api_key=key)
+    genai.configure(api_key=key, transport="rest")
 
     # US 10.3 (Task T10.3.3): Đọc email_model và backup_model động từ SystemConfigService
     from agents.gemini_failover import invoke_with_backup, resolve_agent_models
@@ -244,7 +244,7 @@ def generate_safety_alert_email(
     if not key:
         return _fallback_safety_alert(request_data, "Thiếu cấu hình GEMINI_API_KEY trong môi trường.")
 
-    genai.configure(api_key=key)
+    genai.configure(api_key=key, transport="rest")
 
     # US 10.3 (Task T10.3.3): Đọc email_model và backup_model động từ SystemConfigService
     from agents.gemini_failover import invoke_with_backup, resolve_agent_models

@@ -13,6 +13,10 @@ export interface BookmarkItem {
   problem_snapshot?: string | null;
   attachment_url?: string | null;
   chat_summary?: string | null;
+  problem_statement?: string | null;
+  key_takeaway?: string | null;
+  final_answer?: string | null;
+  topic_tag?: string | null;
   independence_score?: number | null;
   title?: string | null;
   note?: string | null;

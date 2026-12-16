@@ -22,6 +22,7 @@ import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import "katex/dist/katex.min.css";
 import { preprocessLaTeX } from "@/lib/latex";
+import { UserMessageText } from "@/components/chat/UserMessageText";
 
 const SUGGESTIONS = [
   "Phân số là gì?",
@@ -193,7 +194,7 @@ export default function TryPage() {
       id: "welcome",
       role: "assistant",
       content:
-        "Xin chào! Mình là **SocraticKid** 🦉\n\nBạn có thể hỏi mình bất cứ điều gì về Toán học. Mình sẽ **không cho đáp án luôn** — mình sẽ đặt câu hỏi dẫn dắt để bạn tự khám phá ra nhé! \n\n*Đây là chế độ dùng thử — lịch sử sẽ không được lưu lại.*",
+        "Chào em! Thầy là **SocraticKid** 🦉\n\nEm có thể hỏi thầy bất cứ điều gì về Toán học. Thầy sẽ **không cho đáp án luôn** — thầy sẽ đặt câu hỏi dẫn dắt để em tự khám phá ra nhé! \n\n*Đây là chế độ dùng thử — lịch sử sẽ không được lưu lại.*",
     },
   ]);
   const [inputValue, setInputValue] = useState("");
@@ -500,14 +501,10 @@ export default function TryPage() {
               {msg.content === "" ? (
                 "Đang soạn..."
               ) : msg.role === "user" ? (
-                <div className="break-words [&>p]:m-0 [&_.katex]:text-white [&_.katex-html]:text-white">
-                  <ReactMarkdown
-                    remarkPlugins={[remarkMath, remarkGfm]}
-                    rehypePlugins={[[rehypeKatex, { strict: false, throwOnError: false }]]}
-                  >
-                    {preprocessLaTeX(msg.content)}
-                  </ReactMarkdown>
-                </div>
+                <UserMessageText
+                  content={msg.content}
+                  className="[&_.katex]:text-white [&_.katex-html]:text-white"
+                />
               ) : (
                 <div className="markdown-prose prose-sm max-w-none min-w-0 break-words overflow-visible
                   prose-p:leading-relaxed prose-p:mb-2

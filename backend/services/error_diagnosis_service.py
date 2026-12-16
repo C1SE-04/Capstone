@@ -51,7 +51,7 @@ class ErrorDiagnosisService:
         # 2. Khởi tạo Gemini API Client
         self.api_key = os.getenv("GEMINI_API_KEY", "").strip()
         if self.api_key:
-            genai.configure(api_key=self.api_key)
+            genai.configure(api_key=self.api_key, transport="rest")
 
     def _extract_error_dict(self, error_input: Union[Dict[str, Any], Any, None]) -> Dict[str, Any]:
         """Chuẩn hóa đầu vào (dict, ORM SystemError hoặc None) thành dictionary thuần túy an toàn."""

@@ -1,4 +1,5 @@
 from typing import Optional
+from datetime import datetime, timedelta, timezone
 import re
 import hashlib
 import models
@@ -139,55 +140,92 @@ def check_problem_deduplication(
         )
 
     current_hash = compute_problem_hash(current_problem)
+    cutoff_24h = datetime.now(timezone.utc) - timedelta(hours=24)
 
-    # ─── TẦNG 1: FAST-PATH HASH CHECK TRONG DB ───────────────────────────
-    exact_match = (
+    # ─── TẦNG 1: FAST-PATH HASH CHECK TRONG DB (CỬA SỔ 24 GIỜ) ──────────────
+    exact_match_24h = (
         db.query(models.IndependenceScore)
         .filter(
             models.IndependenceScore.student_id == student_id,
-            models.IndependenceScore.problem_hash == current_hash
+            models.IndependenceScore.problem_hash == current_hash,
+            models.IndependenceScore.created_at >= cutoff_24h,
         )
+        .order_by(desc(models.IndependenceScore.created_at))
         .first()
     )
 
-    if exact_match:
-        # Đếm tổng số lần đã làm bài này
-        dup_count = (
+    if exact_match_24h:
+        # Đếm số lần đã làm bài này trong vòng 24 giờ gần nhất
+        dup_count_24h = (
             db.query(models.IndependenceScore)
             .filter(
                 models.IndependenceScore.student_id == student_id,
-                models.IndependenceScore.problem_hash == current_hash
+                models.IndependenceScore.problem_hash == current_hash,
+                models.IndependenceScore.created_at >= cutoff_24h,
             )
             .count()
         )
         # Tái sử dụng friendly_parent_title đã lưu trong bản ghi trước (0 token Gemini)
-        cached_title = exact_match.friendly_parent_title
+        cached_title = exact_match_24h.friendly_parent_title
         if not cached_title:
             cached_title = _heuristic_title_fallback(
-                exact_match.problem_text or current_problem,
+                exact_match_24h.problem_text or current_problem,
                 grade=grade
             ).friendly_parent_title
 
         return ProblemClassificationResult(
             category="EXACT_DUPLICATE",
             confidence_score=1.0,
-            reasoning="Đề bài trùng khớp 100% mã hash SHA-256 với bài toán đã hoàn thành trước đó.",
-            matched_problem=exact_match.problem_text or current_problem,
+            reasoning="Đề bài trùng khớp 100% mã hash SHA-256 với bài toán đã hoàn thành trong 24 giờ gần nhất.",
+            matched_problem=exact_match_24h.problem_text or current_problem,
             is_repeated_query=True,
-            repeat_count=dup_count + 1,
+            repeat_count=dup_count_24h + 1,
             gentle_reminder="Thầy thấy em đã giải rất tốt bài này rồi. Em có muốn thử sức bài nâng cao hơn không?",
             pedagogical_recommendation="Bỏ qua cộng dồn vào tổng bài hoàn thành, khuyến khích học sinh thử sức bài nâng cao.",
             friendly_parent_title=cached_title,
             is_fallback=False
         )
 
-    # ─── TẦNG 2: AI SEMANTIC CHECK (GỌI GEMINI GỘP 1 LẦN DUY NHẤT) ─────────
-    # Lấy danh sách tối đa N bài tập học sinh đã hoàn thành gần nhất
+    # Nếu không có bản ghi trong 24h nhưng đã từng giải trước đây (>24h): fast-path ôn tập, không gọi Gemini
+    older_match = (
+        db.query(models.IndependenceScore)
+        .filter(
+            models.IndependenceScore.student_id == student_id,
+            models.IndependenceScore.problem_hash == current_hash,
+        )
+        .order_by(desc(models.IndependenceScore.created_at))
+        .first()
+    )
+
+    if older_match:
+        cached_title = older_match.friendly_parent_title
+        if not cached_title:
+            cached_title = _heuristic_title_fallback(
+                older_match.problem_text or current_problem,
+                grade=grade
+            ).friendly_parent_title
+
+        return ProblemClassificationResult(
+            category="ISOMORPHIC_PRACTICE",
+            confidence_score=1.0,
+            reasoning="Đề bài trùng mã hash với bài đã giải trước đó hơn 24 giờ; ghi nhận là ôn tập củng cố.",
+            matched_problem=older_match.problem_text or current_problem,
+            is_repeated_query=False,
+            repeat_count=1,
+            gentle_reminder=None,
+            pedagogical_recommendation="Ghi nhận luyện tập ôn tập lại bài cũ sau 24 giờ, không phạt điểm.",
+            friendly_parent_title=cached_title,
+            is_fallback=False
+        )
+
+    # ─── TẦNG 2: AI SEMANTIC CHECK (CHỈ LỌC LỊCH SỬ TRONG 24 GIỜ) ───────────
+    # Lấy danh sách tối đa N bài tập học sinh đã hoàn thành trong 24 giờ gần nhất
     recent_records = (
         db.query(models.IndependenceScore)
         .filter(
             models.IndependenceScore.student_id == student_id,
-            models.IndependenceScore.problem_text.isnot(None)
+            models.IndependenceScore.problem_text.isnot(None),
+            models.IndependenceScore.created_at >= cutoff_24h,
         )
         .order_by(desc(models.IndependenceScore.created_at))
         .limit(limit_history)
@@ -202,5 +240,11 @@ def check_problem_deduplication(
         history_problems=history_texts,
         grade=grade
     )
+
+    if not recent_records and (ai_result.category == "EXACT_DUPLICATE" or ai_result.is_repeated_query):
+        ai_result.category = "ISOMORPHIC_PRACTICE"
+        ai_result.is_repeated_query = False
+        ai_result.repeat_count = 1
+        ai_result.gentle_reminder = None
 
     return ai_result

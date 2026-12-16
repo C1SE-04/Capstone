@@ -68,7 +68,7 @@ def extract_problem_boundary(
     if not key:
         return _heuristic_boundary_fallback(messages, reason="Không tìm thấy GEMINI_API_KEY")
 
-    genai.configure(api_key=key)
+    genai.configure(api_key=key, transport="rest")
     from agents.gemini_failover import invoke_with_backup, resolve_agent_models
     model_name, backup_model = resolve_agent_models(
         config_key="flashcard_model",
@@ -102,7 +102,9 @@ Chỉ trả về JSON thuần túy theo cấu trúc:
             generation_config={"temperature": 0.1, "response_mime_type": "application/json"}
         )
         from middleware.gemini_telemetry import generate_with_telemetry
-        response = generate_with_telemetry(model, prompt, target_model, "Flashcard")
+        response = generate_with_telemetry(
+            model, prompt, target_model, "Flashcard", request_options={"timeout": 12, "retry": None}
+        )
         raw_text = response.text.strip()
 
         if raw_text.startswith("```json"):

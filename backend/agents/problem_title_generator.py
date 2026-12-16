@@ -282,7 +282,7 @@ Chỉ trả về JSON thuần túy theo cấu trúc:
 """
 
     try:
-        genai.configure(api_key=key)
+        genai.configure(api_key=key, transport="rest")
         from agents.gemini_failover import invoke_with_backup, resolve_agent_models
         model_name, backup_model = resolve_agent_models(
             config_key="classifier_model",

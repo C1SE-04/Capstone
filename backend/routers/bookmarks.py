@@ -20,6 +20,8 @@ from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy import func
 from agents.problem_title_generator import generate_friendly_problem_title
+from agents.boundary_extractor import extract_problem_boundary
+from agents.flashcard_prompt import generate_flashcard_content
 
 
 from database import get_db
@@ -323,6 +325,10 @@ def _to_bookmark_response(
         problem_snapshot=bm.problem_snapshot,
         attachment_url=bm.attachment_url,
         chat_summary=bm.chat_summary,
+        problem_statement=bm.problem_statement,
+        key_takeaway=bm.key_takeaway,
+        final_answer=bm.final_answer,
+        topic_tag=bm.topic_tag,
         independence_score=bm.independence_score,
         title=bm.title,
         note=bm.note,
@@ -330,6 +336,61 @@ def _to_bookmark_response(
         created_at=bm.created_at,
         dialogue_messages=dialogue_messages,
     )
+
+
+def _extract_flashcard_via_ai(
+    session_id: str,
+    db: Session,
+    target_time: Optional[datetime] = None,
+    problem_snapshot: Optional[str] = None,
+    attachment_url: Optional[str] = None,
+) -> tuple[schemas.FlashcardContent, Optional[str]]:
+    """
+    Chạy luồng AI Sổ Tay & Flashcard (flashcard_model, telemetry agent='Flashcard'):
+    1. Trích xuất hội thoại của bài toán trong session.
+    2. Gọi extract_problem_boundary để lọc bỏ câu chào hỏi phiếm / bài toán cũ bị bỏ dở.
+    3. Gọi generate_flashcard_content để đúc kết Đề bài chuẩn LaTeX, Bí kíp cốt lõi, Đáp số chốt & Nhãn dạng toán.
+    """
+    dialogue = _extract_bookmark_dialogue(
+        session_id,
+        db,
+        bookmark_created_at=target_time,
+        problem_snapshot=problem_snapshot,
+        attachment_url=attachment_url,
+    )
+    raw_messages = [
+        {
+            "sender_type": d.sender_type,
+            "content": d.content,
+            "attachment_url": d.attachment_url,
+            "created_at": d.created_at,
+        }
+        for d in dialogue
+    ]
+
+    clean_messages = raw_messages
+    clean_problem_text = problem_snapshot
+
+    if len(raw_messages) >= 2:
+        boundary_res = extract_problem_boundary(raw_messages)
+        if boundary_res.filtered_messages:
+            clean_messages = [
+                {
+                    "sender_type": m.sender_type,
+                    "content": m.content,
+                    "attachment_url": m.attachment_url,
+                    "created_at": m.created_at,
+                }
+                for m in boundary_res.filtered_messages
+            ]
+        if boundary_res.extracted_problem and boundary_res.extracted_problem.strip():
+            clean_problem_text = boundary_res.extracted_problem.strip()
+
+    if not clean_messages and problem_snapshot:
+        clean_messages = [{"sender_type": "USER", "content": problem_snapshot}]
+
+    flashcard = generate_flashcard_content(clean_messages)
+    return flashcard, clean_problem_text
 
 
 def _batch_build_bookmark_responses(
@@ -412,6 +473,21 @@ def suggest_problem_title(
     if not problem_text and body.session_id:
         from deduplication import extract_session_problem_text
         problem_text = extract_session_problem_text(db, body.session_id)
+        # Nếu học sinh gửi ảnh kèm câu ngắn không có số/biểu thức (VD: "giải bài này"),
+        # lấy thêm tin nhắn đầu của AGENT_TUTOR (nơi AI vừa đọc ảnh & viết lại đề LaTeX)
+        import re as _re
+        if not _re.search(r"[\d=+\-*/^]", problem_text or ""):
+            first_ai_msg = (
+                db.query(models.Message)
+                .filter(
+                    models.Message.session_id == body.session_id,
+                    models.Message.sender_type == "AGENT_TUTOR",
+                )
+                .order_by(models.Message.created_at.asc())
+                .first()
+            )
+            if first_ai_msg and first_ai_msg.content:
+                problem_text = first_ai_msg.content.strip()[:300]
 
     result = generate_friendly_problem_title(problem_text=problem_text, grade=grade_val)
     return result
@@ -451,15 +527,6 @@ def create_bookmark(
 
     title_val = body.title.strip() if body.title and body.title.strip() else None
 
-    # US 8.1 (Task T8.3): Nếu học sinh để trống tiêu đề khi lưu, tự động dùng tên AI chuẩn sư phạm
-    if not title_val:
-        student_grade = current_user.get("grade") or 5
-        auto_title_obj = generate_friendly_problem_title(
-            problem_text=p_snap or session.title or "Bài toán",
-            grade=student_grade
-        )
-        title_val = auto_title_obj.friendly_parent_title
-
     # Kiểm tra xem bài toán này đã được lưu trong session chưa (so khớp đề bài / ảnh)
     existing_bookmarks = (
         db.query(models.ProblemBookmark)
@@ -479,6 +546,31 @@ def create_bookmark(
             break
 
     if existing:
+        # Nếu bookmark cũ chưa được đúc kết Flashcard AI, tự động chạy bổ sung
+        clean_prob_for_existing = p_snap
+        if not existing.key_takeaway:
+            flashcard_obj, extracted_prob = _extract_flashcard_via_ai(
+                body.session_id,
+                db,
+                target_time=body.message_created_at or existing.created_at,
+                problem_snapshot=p_snap,
+                attachment_url=att_url,
+            )
+            existing.problem_statement = flashcard_obj.problem_statement
+            existing.key_takeaway = flashcard_obj.key_takeaway
+            existing.final_answer = flashcard_obj.final_answer
+            existing.topic_tag = flashcard_obj.topic_tag
+            if extracted_prob:
+                clean_prob_for_existing = extracted_prob
+
+        if not title_val and not existing.title:
+            student_grade = current_user.get("grade") or 5
+            auto_title_obj = generate_friendly_problem_title(
+                problem_text=clean_prob_for_existing or session.title or "Bài toán",
+                grade=student_grade,
+            )
+            title_val = auto_title_obj.friendly_parent_title
+
         # Nếu đã có bài, cập nhật title/note nếu có truyền mới
         if title_val and not existing.title:
             existing.title = title_val
@@ -515,6 +607,24 @@ def create_bookmark(
         db.refresh(existing)
         return _to_bookmark_response(existing, db, session_title=session.title)
 
+    # Chạy luồng AI Sổ Tay & Flashcard (Boundary Extraction + Flashcard Distillation)
+    flashcard_obj, clean_problem_text = _extract_flashcard_via_ai(
+        body.session_id,
+        db,
+        target_time=body.message_created_at,
+        problem_snapshot=p_snap,
+        attachment_url=att_url,
+    )
+
+    # US 8.1 (Task T8.3): Nếu học sinh để trống tiêu đề khi lưu, tự động dùng tên AI chuẩn sư phạm
+    if not title_val:
+        student_grade = current_user.get("grade") or 5
+        auto_title_obj = generate_friendly_problem_title(
+            problem_text=clean_problem_text or p_snap or session.title or "Bài toán",
+            grade=student_grade
+        )
+        title_val = auto_title_obj.friendly_parent_title
+
     bookmark = models.ProblemBookmark(
         id=uuid.uuid4().hex,
         student_id=student_id,
@@ -522,6 +632,10 @@ def create_bookmark(
         problem_snapshot=p_snap,
         attachment_url=att_url,
         chat_summary=snapshot["chat_summary"],
+        problem_statement=flashcard_obj.problem_statement,
+        key_takeaway=flashcard_obj.key_takeaway,
+        final_answer=flashcard_obj.final_answer,
+        topic_tag=flashcard_obj.topic_tag,
         independence_score=score_val,
         title=title_val,
         note=body.note,
@@ -645,6 +759,10 @@ def list_bookmarks(
         query = query.filter(
             (models.ProblemBookmark.title.ilike(keyword))
             | (models.ProblemBookmark.problem_snapshot.ilike(keyword))
+            | (models.ProblemBookmark.problem_statement.ilike(keyword))
+            | (models.ProblemBookmark.key_takeaway.ilike(keyword))
+            | (models.ProblemBookmark.final_answer.ilike(keyword))
+            | (models.ProblemBookmark.topic_tag.ilike(keyword))
             | (models.ProblemBookmark.chat_summary.ilike(keyword))
             | (models.ProblemBookmark.note.ilike(keyword))
         )
@@ -1082,6 +1200,56 @@ def get_bookmark(
         raise HTTPException(status_code=403, detail="Bạn không có quyền xem bookmark này.")
 
     session = db.query(models.Session).filter(models.Session.id == bm.session_id).first()
+    return _to_bookmark_response(bm, db, session_title=session.title if session else None)
+
+
+# ==============================================================================
+# POST /bookmarks/{bookmark_id}/flashcard — Đúc kết / làm mới Flashcard AI cho bài đã lưu
+# ==============================================================================
+
+@router.post("/{bookmark_id}/flashcard", response_model=schemas.BookmarkResponse)
+def regenerate_bookmark_flashcard(
+    bookmark_id: str,
+    current_user: dict = Depends(dependencies.get_current_user),
+    db: Session = Depends(get_db),
+):
+    """
+    Gọi Gemini (flashcard_model) để đúc kết hoặc làm mới nội dung Thẻ Flashcard AI
+    (problem_statement, key_takeaway, final_answer, topic_tag) cho một bookmark đã có trong Sổ Tay.
+    """
+    student_id = current_user["id"]
+
+    bm = db.query(models.ProblemBookmark).filter(models.ProblemBookmark.id == bookmark_id).first()
+    if not bm:
+        raise HTTPException(status_code=404, detail="Bookmark không tồn tại.")
+    if bm.student_id != student_id:
+        raise HTTPException(status_code=403, detail="Bạn không có quyền chỉnh sửa bookmark này.")
+
+    session = db.query(models.Session).filter(models.Session.id == bm.session_id).first()
+
+    flashcard_obj, clean_problem_text = _extract_flashcard_via_ai(
+        bm.session_id,
+        db,
+        target_time=bm.created_at,
+        problem_snapshot=bm.problem_snapshot,
+        attachment_url=bm.attachment_url,
+    )
+    bm.problem_statement = flashcard_obj.problem_statement
+    bm.key_takeaway = flashcard_obj.key_takeaway
+    bm.final_answer = flashcard_obj.final_answer
+    bm.topic_tag = flashcard_obj.topic_tag
+
+    if not bm.title:
+        student_grade = current_user.get("grade") or 5
+        auto_title_obj = generate_friendly_problem_title(
+            problem_text=clean_problem_text or bm.problem_snapshot or (session.title if session else None) or "Bài toán",
+            grade=student_grade,
+        )
+        bm.title = auto_title_obj.friendly_parent_title
+
+    db.commit()
+    db.refresh(bm)
+
     return _to_bookmark_response(bm, db, session_title=session.title if session else None)
 
 

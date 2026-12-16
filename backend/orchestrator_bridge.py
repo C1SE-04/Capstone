@@ -1,4 +1,5 @@
 import json
+from datetime import datetime, timezone
 from typing import Optional
 
 from fastapi import BackgroundTasks
@@ -8,12 +9,62 @@ import models
 from router import agent_router
 from chat_utils import get_recent_chat_context
 from agents.orchestrator import _agent
+from agents.independence_evaluator import calculate_step_penalty
 from sqlalchemy.sql import func
 from routers.metrics import update_session_active_interval
 
 # Các hằng số cho logic sư phạm
 WRONG_BEFORE_HINT = 2 # Nếu sai <= 2 lần thì mode = socratic. Sai > 2 lần thì mode = hint
 MAX_HINTS = 2         # Nếu đã gợi ý (hint) quá 2 lần mà vẫn sai thì mode = reveal
+
+HIDDEN_COMPREHENSION_PROMPTS = (
+    "Hoc sinh chua hieu cach giai thich tren. Hay giai thich lai theo cach khac, don gian va de hieu hon.",
+    "Hoc sinh van chua hieu sau nhieu lan giai thich. Hay dua ra dap an chinh xac va giai thich tung buoc that ro rang.",
+)
+
+
+def _is_hidden_comprehension_prompt(text: Optional[str]) -> bool:
+    if not text or not isinstance(text, str):
+        return False
+    stripped = text.strip()
+    if stripped in HIDDEN_COMPREHENSION_PROMPTS:
+        return True
+    low = stripped.lower()
+    return (
+        "hoc sinh chua hieu cach giai thich tren" in low
+        or "hoc sinh van chua hieu sau nhieu lan giai thich" in low
+    )
+
+
+def _safe_int(val, default: int = 0) -> int:
+    if isinstance(val, bool) or val is None:
+        return default
+    if isinstance(val, (int, float)):
+        return int(val)
+    return default
+
+
+def _safe_str(val, default: str = "") -> str:
+    if isinstance(val, str):
+        return val
+    return default
+
+
+def _safe_dt(val) -> Optional[datetime]:
+    if isinstance(val, datetime):
+        return val
+    return None
+
+
+def _serialize_stats(stats) -> dict:
+    return {
+        "consecutive_wrong_count": _safe_int(getattr(stats, "consecutive_wrong_count", 0), 0) if stats else 0,
+        "step_wrong_count": _safe_int(getattr(stats, "step_wrong_count", 0), 0) if stats else 0,
+        "accumulated_step_penalty": _safe_int(getattr(stats, "accumulated_step_penalty", 0), 0) if stats else 0,
+        "hint_count": _safe_int(getattr(stats, "hint_count", 0), 0) if stats else 0,
+        "not_understood_count": _safe_int(getattr(stats, "not_understood_count", 0), 0) if stats else 0,
+        "last_teaching_mode": _safe_str(getattr(stats, "last_teaching_mode", "socratic"), "socratic") if stats else "socratic",
+    }
 
 def get_or_create_session_stats(db: Session, session_id: str) -> models.SessionStats:
     stats = db.query(models.SessionStats).filter(models.SessionStats.session_id == session_id).first()
@@ -27,14 +78,16 @@ def get_or_create_session_stats(db: Session, session_id: str) -> models.SessionS
 
 def get_teaching_mode(consecutive_wrong_count: int, hint_count: int) -> str:
     """
-    Quyết định chế độ dạy học dựa trên số lần sai và số lần đã gợi ý.
+    Quyết định chế độ dạy học dựa trên số lần sai ở bước hiện tại (`step_wrong_count`) và số lần đã gợi ý.
     - Sai <= 2 lần: Hỏi gợi mở (socratic)
     - Sai > 2 lần và chưa hết gợi ý: Đưa ra gợi ý cụ thể (hint)
     - Đã hết gợi ý: Giải thẳng (reveal)
     """
-    if consecutive_wrong_count <= WRONG_BEFORE_HINT:
+    wrong_val = _safe_int(consecutive_wrong_count, 0)
+    hint_val = _safe_int(hint_count, 0)
+    if wrong_val <= WRONG_BEFORE_HINT:
         return "socratic"
-    elif hint_count < MAX_HINTS:
+    elif hint_val < MAX_HINTS:
         return "hint"
     else:
         return "reveal"
@@ -154,14 +207,15 @@ def save_audit_feedback_log(
 
 def update_stats_on_answer(db: Session, session_id: str, answer_status: Optional[str]):
     """
-    Cập nhật số lần trả lời sai liên tiếp và số lần hint.
-    - "wrong"   → wrong_count += 1, nếu đang ở mode hint thì hint_count += 1
-    - "correct" → reset cả hai về 0
-    - None      → không thay đổi
+    Cập nhật bộ đếm sai/đúng theo R1 & R2:
+    - "wrong"   → step_wrong_count += 1, consecutive_wrong_count += 1, cộng phần tăng step_penalty
+                  vào accumulated_step_penalty, tính mode TRƯỚC khi tăng hint_count,
+                  cập nhật last_teaching_mode (giữ sticky "reveal" nếu đã ở "reveal").
+    - "correct" → CHỈ reset step_wrong_count = 0 (KHÔNG reset hint_count, not_understood_count,
+                  consecutive_wrong_count, accumulated_step_penalty, hay sticky "reveal").
+    - None      → không thay đổi.
 
     Trả về: (stats, computed_mode)
-    - computed_mode là mode đã được tính TRƯỚC KHI tăng hint_count.
-      Dùng giá trị này ở tầng ngoài để tránh tính lại 2 lần (bug double-computation).
     """
     stats = get_or_create_session_stats(db, session_id)
     if not answer_status:
@@ -169,20 +223,38 @@ def update_stats_on_answer(db: Session, session_id: str, answer_status: Optional
 
     computed_mode = None
     if answer_status == "wrong":
-        stats.consecutive_wrong_count += 1
+        cur_step_wrong = _safe_int(getattr(stats, "step_wrong_count", 0), 0)
+        cur_consec_wrong = _safe_int(getattr(stats, "consecutive_wrong_count", 0), 0)
+        cur_acc_penalty = _safe_int(getattr(stats, "accumulated_step_penalty", 0), 0)
+        cur_hint_count = _safe_int(getattr(stats, "hint_count", 0), 0)
+        cur_last_mode = _safe_str(getattr(stats, "last_teaching_mode", "socratic"), "socratic")
+
+        prev_step_pen = calculate_step_penalty(cur_step_wrong)
+        new_step_wrong = cur_step_wrong + 1
+        new_consec_wrong = cur_consec_wrong + 1
+        new_step_pen = calculate_step_penalty(new_step_wrong)
+        new_acc_penalty = cur_acc_penalty + (new_step_pen - prev_step_pen)
+
         # Tính mode TRƯỚC khi tăng hint_count — đây là mode thực sự của lượt này
-        computed_mode = get_teaching_mode(stats.consecutive_wrong_count, stats.hint_count)
-        if computed_mode == "hint":
-            stats.hint_count += 1
+        computed_mode = get_teaching_mode(new_step_wrong, cur_hint_count)
+        new_hint_count = cur_hint_count + 1 if computed_mode == "hint" else cur_hint_count
+
+        stats.step_wrong_count = new_step_wrong
+        stats.consecutive_wrong_count = new_consec_wrong
+        stats.accumulated_step_penalty = new_acc_penalty
+        stats.hint_count = new_hint_count
+        if cur_last_mode != "reveal":
+            stats.last_teaching_mode = computed_mode
+
         print(
-            f"[Stats] Session {session_id}: sai lan {stats.consecutive_wrong_count} "
+            f"[Stats] Session {session_id}: sai buoc {stats.step_wrong_count} "
+            f"(tong sai {stats.consecutive_wrong_count}, phat buoc={stats.accumulated_step_penalty}) "
             f"| hint {stats.hint_count}/{MAX_HINTS} | mode={computed_mode}"
         )
     elif answer_status == "correct":
-        print(f"[Stats] Session {session_id}: DUNG → reset wrong={stats.consecutive_wrong_count}, hint={stats.hint_count}")
-        stats.consecutive_wrong_count = 0
-        stats.hint_count = 0
-        computed_mode = "socratic"  # Sau khi đúng luôn reset về socratic
+        print(f"[Stats] Session {session_id}: DUNG buoc -> reset step_wrong_count=0 (giu nguyen hint={_safe_int(getattr(stats, 'hint_count', 0), 0)})")
+        stats.step_wrong_count = 0
+        computed_mode = "socratic"
 
     db.commit()
     db.refresh(stats)
@@ -215,6 +287,11 @@ def process_query_with_orchestrator(
     history_text = ""
     stats = None
     teaching_mode = "socratic"
+    is_hidden_reexplain = _is_hidden_comprehension_prompt(user_query)
+    is_switching_problem = False
+    wrong_recorded_this_turn = False
+    pre_stream_snapshot = None
+    turn_stats_updated = False
 
     session_user_id = None
     if session_id:
@@ -236,34 +313,62 @@ def process_query_with_orchestrator(
         except Exception:
             pass
 
-        # 2. Cập nhật bộ đếm
-        stats, computed_mode = update_stats_on_answer(db, session_id, answer_status)
+        # Phát hiện đổi bài / gửi ảnh mới giữa phiên (loại trừ HIDDEN_COMPREHENSION_PROMPTS)
+        is_switching_problem = (not is_hidden_reexplain) and (
+            bool(attachment_url) or _agent._is_new_problem_switch(user_query)
+        )
+
+        # 2. Cập nhật bộ đếm (chỉ ghi nhận ngay nếu caller truyền tường minh answer_status)
+        if answer_status in ("wrong", "correct"):
+            stats, computed_mode = update_stats_on_answer(db, session_id, answer_status)
+            turn_stats_updated = True
+            if answer_status == "wrong":
+                wrong_recorded_this_turn = True
+        else:
+            stats = get_or_create_session_stats(db, session_id)
+            computed_mode = None
+
+        # R1 & R5: Khi chuyển sang bài toán mới (và answer_status != "wrong"),
+        # reset đồng bộ toàn bộ 7 trường thống kê bài toán và khởi tạo problem_started_at = now_utc
+        if not is_hidden_reexplain and is_switching_problem and stats and answer_status != "wrong":
+            stats.consecutive_wrong_count = 0
+            stats.step_wrong_count = 0
+            stats.accumulated_step_penalty = 0
+            stats.hint_count = 0
+            stats.not_understood_count = 0
+            stats.last_teaching_mode = "socratic"
+            stats.problem_started_at = datetime.now(timezone.utc)
+            db.commit()
+            db.refresh(stats)
 
         # 3. Xác định chế độ dạy học hiện tại
-        # Dùng computed_mode từ bên trong hàm update_stats_on_answer (đã tính TRƯỚC khi hint_count tăng)
-        # để tránh bug double-computation: nếu tính lại ở đây, hint_count đã bị tăng → sai mode
         if computed_mode is not None:
             teaching_mode = computed_mode
-        else:
-            teaching_mode = get_teaching_mode(stats.consecutive_wrong_count, stats.hint_count)
+        elif stats is not None:
+            teaching_mode = get_teaching_mode(
+                _safe_int(getattr(stats, "step_wrong_count", 0), 0),
+                _safe_int(getattr(stats, "hint_count", 0), 0),
+            )
 
-        # 4. Lấy lịch sử ngữ cảnh (loại trừ đúng tin nhắn vừa lưu cuối cùng để tránh xóa nhầm câu ngắn lặp lại)
-        chat_history = get_recent_chat_context(db, session_id, limit=6)
+        # R3 sticky reveal: giữ chế độ "reveal" cho bài toán hiện tại khi đã đạt reveal hoặc chưa hiểu >= 5 lần
+        if not is_switching_problem and stats:
+            cur_last_mode = _safe_str(getattr(stats, "last_teaching_mode", "socratic"), "socratic")
+            cur_not_understood = _safe_int(getattr(stats, "not_understood_count", 0), 0)
+            if (cur_last_mode == "reveal" or cur_not_understood >= 5) and answer_status != "correct":
+                teaching_mode = "reveal"
+            if cur_not_understood >= 5 and cur_last_mode != "reveal":
+                stats.last_teaching_mode = "reveal"
+                db.commit()
+                db.refresh(stats)
+
+        # 4. Lấy lịch sử ngữ cảnh (14 tin nhắn = 7 lượt hỏi-đáp để không bị trôi mất đề bài gốc ở lượt chốt bài;
+        # đoạn cắt scoped_messages bên dưới sẽ tự lọc chỉ giữ lại bài toán hiện tại)
+        chat_history = get_recent_chat_context(db, session_id, limit=14)
         prev_messages = list(chat_history)
         for idx in range(len(prev_messages) - 1, -1, -1):
             if prev_messages[idx]["role"] == "user" and prev_messages[idx]["parts"][0] == user_query:
                 prev_messages.pop(idx)
                 break
-
-        # Phát hiện đổi bài / gửi ảnh mới giữa phiên để tránh kẹt bộ đếm & phương trình bài cũ
-        is_switching_problem = bool(attachment_url) or _agent._is_new_problem_switch(user_query)
-        if is_switching_problem and stats and not answer_status:
-            if stats.consecutive_wrong_count > 0 or stats.hint_count > 0:
-                stats.consecutive_wrong_count = 0
-                stats.hint_count = 0
-                db.commit()
-                db.refresh(stats)
-            teaching_mode = get_teaching_mode(stats.consecutive_wrong_count, stats.hint_count)
 
         # Chỉ giữ lại lịch sử thuộc bài toán hiện tại (cắt sau mốc hoàn thành gần nhất nếu có)
         scoped_messages = prev_messages
@@ -315,12 +420,55 @@ def process_query_with_orchestrator(
     target_agent = selected if selected.endswith("_AGENT") else selected + "_AGENT"
     reason = result["routing_scratchpad"]
     task_description = result.get("task_description", "")
+    emotion_flag = result.get("emotion_flag", "GUIDING")
+
+    # R5: Chỉ gán problem_started_at khi bắt đầu bài toán thực sự (bỏ qua lời chào/vi phạm SAFETY trừ khi có ảnh)
+    if (
+        session_id
+        and stats
+        and _safe_dt(getattr(stats, "problem_started_at", None)) is None
+        and (target_agent not in ("SAFETY", "SAFETY_AGENT") or bool(attachment_url))
+    ):
+        stats.problem_started_at = datetime.now(timezone.utc)
+        db.commit()
+        db.refresh(stats)
+
+    # R2 Pre-stream ordering khi caller không truyền tường minh answer_status
+    if session_id and stats and not answer_status and not turn_stats_updated:
+        if not is_hidden_reexplain and not is_switching_problem and emotion_flag == "WRONG":
+            pre_stream_snapshot = {
+                "consecutive_wrong_count": _safe_int(getattr(stats, "consecutive_wrong_count", 0), 0),
+                "accumulated_step_penalty": _safe_int(getattr(stats, "accumulated_step_penalty", 0), 0),
+                "hint_count": _safe_int(getattr(stats, "hint_count", 0), 0),
+                "last_teaching_mode": _safe_str(getattr(stats, "last_teaching_mode", "socratic"), "socratic"),
+            }
+            stats, pre_computed_mode = update_stats_on_answer(db, session_id, "wrong")
+            wrong_recorded_this_turn = True
+            turn_stats_updated = True
+            if teaching_mode != "reveal" and pre_computed_mode:
+                teaching_mode = pre_computed_mode
+        elif not is_hidden_reexplain and not is_switching_problem and emotion_flag == "CORRECT":
+            stats, _ = update_stats_on_answer(db, session_id, "correct")
+            turn_stats_updated = True
+
+    # R3: Khi AI thực sự chạy ở mode "reveal" (non-SAFETY hoặc có ảnh), cập nhật stats.last_teaching_mode = "reveal"
+    # trước khi phát event: orchestrator để đảm bảo DB ghi nhận đã vào reveal kể cả khi lượt này kết thúc ở is_gemini_comprehension
+    if (
+        session_id
+        and stats
+        and teaching_mode == "reveal"
+        and (target_agent not in ("SAFETY", "SAFETY_AGENT") or bool(attachment_url))
+        and _safe_str(getattr(stats, "last_teaching_mode", "socratic"), "socratic") != "reveal"
+    ):
+        stats.last_teaching_mode = "reveal"
+        db.commit()
+        db.refresh(stats)
 
     # 6. Nhồi thêm chỉ đạo sư phạm vào task_description (Task #107)
     hint_instruction = build_teaching_instruction(
         teaching_mode,
-        stats.consecutive_wrong_count if stats else 0,
-        stats.hint_count if stats else 0,
+        _safe_int(getattr(stats, "step_wrong_count", 0), 0) if stats else 0,
+        _safe_int(getattr(stats, "hint_count", 0), 0) if stats else 0,
     )
     enriched_task_description = f"{hint_instruction}\n\n{task_description}"
 
@@ -353,8 +501,11 @@ def process_query_with_orchestrator(
         except Exception as e:
             print(f"[Deduplication Check Error] {e}")
 
-    emotion_flag = result.get("emotion_flag", "GUIDING")
-    print(f"[Orchestrator] {target_agent} | mode={teaching_mode} | wrong={stats.consecutive_wrong_count if stats else 0} | emotion={emotion_flag} | session_images={len(session_image_urls)}")
+    print(
+        f"[Orchestrator] {target_agent} | mode={teaching_mode} | "
+        f"step_wrong={_safe_int(getattr(stats, 'step_wrong_count', 0), 0) if stats else 0} | "
+        f"emotion={emotion_flag} | session_images={len(session_image_urls)}"
+    )
 
     # Đánh giá ban đầu của Orchestrator cục bộ
     from agents.orchestrator import OrchestratorAgent
@@ -373,17 +524,13 @@ def process_query_with_orchestrator(
         )
     )
 
-    # Yield event orchestrator (kèm stats, teaching_mode và emotion_flag để FE debug)
+    # Yield event orchestrator (kèm stats đầy đủ 6 trường, teaching_mode và emotion_flag)
     decision = {
         "target_agent": target_agent,
         "reason": reason,
         "teaching_mode": teaching_mode,
         "emotion_flag": emotion_flag,
-        "stats": {
-            "consecutive_wrong_count": stats.consecutive_wrong_count if stats else 0,
-            "hint_count": stats.hint_count if stats else 0,
-            "not_understood_count": stats.not_understood_count if stats else 0,
-        }
+        "stats": _serialize_stats(stats),
     }
     yield f"event: orchestrator\ndata: {json.dumps(decision, ensure_ascii=False)}\n\n"
 
@@ -394,7 +541,14 @@ def process_query_with_orchestrator(
 
     # Gọi AI stream với enriched_task_description và bộ sưu tập ảnh phiên học
     full_reply = ""
-    meta = {"has_comprehension": False, "suggested_agent": None, "safety_confirmed": None, "safety_reason": None}
+    meta = {
+        "has_comprehension": False,
+        "step_correct": False,
+        "inferred_emotion": None,
+        "suggested_agent": None,
+        "safety_confirmed": None,
+        "safety_reason": None,
+    }
     for chunk in agent_router(
         target_agent,
         enriched_task_description,
@@ -491,23 +645,88 @@ def process_query_with_orchestrator(
         else:
             save_audit_feedback_log(db, user_query, target_agent, suggested_agent)
 
-    # Nếu Gemini nhận diện học sinh đã giải đúng bài toán:
-    # 1. Chuyển emotion_flag thành CORRECT để con cú vỗ tay/vui vẻ
-    # 2. Reset bộ đếm số lần sai trong session stats
-    is_gemini_comprehension = meta.get("has_comprehension", False)
-    if is_gemini_comprehension:
+    # R1 & R2 Post-stream ordering:
+    # 1. Hoàn thành bài toán (has_comprehension hoặc inferred_emotion == "CORRECT") khi KHÔNG phải mode "reveal":
+    #    rollback nếu pre-stream ghi nhầm wrong trong lượt này, rồi CHỈ reset step_wrong_count = 0
+    #    (giữ nguyên hint_count, not_understood_count, consecutive_wrong_count, accumulated_step_penalty, sticky reveal).
+    #    Nếu lượt này đang chạy ở teaching_mode == "reveal": TUYỆT ĐỐI không rollback hay ghi đè thành "correct".
+    # 2. Sai phát hiện ở post-stream (nếu chưa ghi nhận sai trong lượt này & không phải hidden/SAFETY).
+    # 3. Đúng bước trung gian (step_correct == True) khi KHÔNG phải mode "reveal": CHỈ reset step_wrong_count = 0.
+    is_gemini_comprehension = bool(meta.get("has_comprehension", False))
+    inferred_emo = meta.get("inferred_emotion")
+    if teaching_mode != "reveal" and (is_gemini_comprehension or (inferred_emo == "CORRECT" and emotion_flag != "WARNING")):
         answer_status = "correct"
         emotion_flag = "CORRECT"
+        is_gemini_comprehension = True
         if stats:
-            stats.consecutive_wrong_count = 0
-            stats.hint_count = 0
+            if wrong_recorded_this_turn and pre_stream_snapshot is not None:
+                stats.consecutive_wrong_count = pre_stream_snapshot["consecutive_wrong_count"]
+                stats.accumulated_step_penalty = pre_stream_snapshot["accumulated_step_penalty"]
+                stats.hint_count = pre_stream_snapshot["hint_count"]
+                stats.last_teaching_mode = pre_stream_snapshot["last_teaching_mode"]
+            stats.step_wrong_count = 0
             db.commit()
-            print(f"[Comprehension Trigger] Gemini xác nhận hoàn thành bài toán -> Reset stats cho session {session_id}")
-    elif meta.get("inferred_emotion") in ("CORRECT", "WRONG", "GUIDING") and emotion_flag != "WARNING":
-        emotion_flag = meta["inferred_emotion"]
-        if emotion_flag == "CORRECT":
-            is_gemini_comprehension = True
-            answer_status = "correct"
+            db.refresh(stats)
+            print(f"[Comprehension Trigger] Gemini xác nhận hoàn thành bài toán -> reset step_wrong_count=0 cho session {session_id}")
+    elif (
+        not wrong_recorded_this_turn
+        and not turn_stats_updated
+        and not is_hidden_reexplain
+        and not is_switching_problem
+        and inferred_emo == "WRONG"
+        and emotion_flag != "WARNING"
+        and target_agent not in ("SAFETY", "SAFETY_AGENT")
+    ):
+        emotion_flag = "WRONG"
+        if stats:
+            cur_step_wrong = _safe_int(getattr(stats, "step_wrong_count", 0), 0)
+            cur_consec_wrong = _safe_int(getattr(stats, "consecutive_wrong_count", 0), 0)
+            cur_acc_penalty = _safe_int(getattr(stats, "accumulated_step_penalty", 0), 0)
+            cur_hint_count = _safe_int(getattr(stats, "hint_count", 0), 0)
+            cur_last_mode = _safe_str(getattr(stats, "last_teaching_mode", "socratic"), "socratic")
+
+            prev_step_pen = calculate_step_penalty(cur_step_wrong)
+            new_step_wrong = cur_step_wrong + 1
+            new_consec_wrong = cur_consec_wrong + 1
+            new_step_pen = calculate_step_penalty(new_step_wrong)
+            new_acc_penalty = cur_acc_penalty + (new_step_pen - prev_step_pen)
+
+            post_mode = get_teaching_mode(new_step_wrong, cur_hint_count)
+            new_hint_count = cur_hint_count + 1 if post_mode == "hint" else cur_hint_count
+
+            stats.step_wrong_count = new_step_wrong
+            stats.consecutive_wrong_count = new_consec_wrong
+            stats.accumulated_step_penalty = new_acc_penalty
+            stats.hint_count = new_hint_count
+            if cur_last_mode != "reveal":
+                if teaching_mode == "reveal" or _safe_int(getattr(stats, "not_understood_count", 0), 0) >= 5:
+                    stats.last_teaching_mode = "reveal"
+                elif post_mode == "reveal":
+                    stats.last_teaching_mode = "hint"
+                else:
+                    stats.last_teaching_mode = post_mode
+            wrong_recorded_this_turn = True
+            db.commit()
+    elif (
+        teaching_mode != "reveal"
+        and not is_hidden_reexplain
+        and not is_switching_problem
+        and answer_status is None
+        and meta.get("step_correct") is True
+    ):
+        if stats:
+            if wrong_recorded_this_turn and pre_stream_snapshot is not None:
+                stats.consecutive_wrong_count = pre_stream_snapshot["consecutive_wrong_count"]
+                stats.accumulated_step_penalty = pre_stream_snapshot["accumulated_step_penalty"]
+                stats.hint_count = pre_stream_snapshot["hint_count"]
+                stats.last_teaching_mode = pre_stream_snapshot["last_teaching_mode"]
+            stats.step_wrong_count = 0
+            db.commit()
+            db.refresh(stats)
+        if inferred_emo in ("CORRECT", "WRONG", "GUIDING") and emotion_flag != "WARNING":
+            emotion_flag = inferred_emo
+    elif teaching_mode != "reveal" and inferred_emo in ("WRONG", "GUIDING") and emotion_flag != "WARNING":
+        emotion_flag = inferred_emo
 
     # Trigger hỏi "Đã hiểu / Chưa hiểu" khi:
     # - Gemini phát hiện hoàn thành bài toán (is_gemini_comprehension), HOẶC
@@ -516,13 +735,13 @@ def process_query_with_orchestrator(
     should_ask_comprehension = is_gemini_comprehension or (answer_status == "correct") or (teaching_mode == "reveal")
     if should_ask_comprehension:
         comprehension_event = {
-            "trigger": "correct_answer" if (answer_status == "correct" or is_gemini_comprehension) else "auto_reveal",
+            "trigger": (
+                "auto_reveal"
+                if teaching_mode == "reveal"
+                else ("correct_answer" if (answer_status == "correct" or is_gemini_comprehension) else "auto_reveal")
+            ),
             "message": "Hoi hoc sinh da hieu chua",
-            "stats": {
-                "consecutive_wrong_count": stats.consecutive_wrong_count if stats else 0,
-                "hint_count": stats.hint_count if stats else 0,
-                "not_understood_count": stats.not_understood_count if stats else 0,
-            }
+            "stats": _serialize_stats(stats),
         }
         yield f"event: ask_comprehension\ndata: {json.dumps(comprehension_event, ensure_ascii=False)}\n\n"
 
@@ -554,6 +773,7 @@ def process_comprehension_response(
         # Task #160 (US 6.1): Kích hoạt tính điểm tự lực và lưu kết quả vào DB
         from routers.independence import save_independence_score
         independence_record = save_independence_score(db=db, session_id=session_id)
+        db.refresh(stats)
         print(f"[Stats] Session {session_id}: DA HIEU -> Independence Score: {independence_record.score} ({independence_record.evaluation})")
         result = {
             "message": "Hoc sinh da hieu bai!",
@@ -563,18 +783,22 @@ def process_comprehension_response(
                 "hints_used": independence_record.hints_used,
                 "not_understood_count": independence_record.not_understood_count,
                 "evaluation": independence_record.evaluation,
+                "solving_time_seconds": _safe_int(getattr(independence_record, "solving_time_seconds", 0), 0),
+                "time_penalty": _safe_int(getattr(independence_record, "time_penalty", 0), 0),
+                "step_penalty": _safe_int(getattr(independence_record, "step_penalty", 0), 0),
+                "reveal_penalty": _safe_int(getattr(independence_record, "reveal_penalty", 0), 0),
+                "is_reveal": bool(getattr(independence_record, "is_reveal", False)),
             },
-            "stats": {
-                "consecutive_wrong_count": stats.consecutive_wrong_count,
-                "hint_count": stats.hint_count,
-                "not_understood_count": stats.not_understood_count,
-            }
+            "stats": _serialize_stats(stats),
         }
         yield f"event: comprehension_ack\ndata: {json.dumps(result, ensure_ascii=False)}\n\n"
 
     else:
         # Tăng bộ đếm "Chưa hiểu"
-        stats.not_understood_count += 1
+        cur_not_understood = _safe_int(getattr(stats, "not_understood_count", 0), 0)
+        stats.not_understood_count = cur_not_understood + 1
+        if stats.not_understood_count >= 5:
+            stats.last_teaching_mode = "reveal"
         db.commit()
         db.refresh(stats)
         print(f"[Stats] Session {session_id}: CHUA HIEU lan {stats.not_understood_count}")
@@ -613,5 +837,4 @@ def process_comprehension_response(
             db.add(ai_msg)
             db.commit()
 
-    yield "event: done\ndata: {}\n\n"
     yield "event: done\ndata: {}\n\n"

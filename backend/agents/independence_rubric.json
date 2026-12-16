@@ -1,11 +1,18 @@
 {
-  "version": "1.0.0",
+  "version": "2.0.0",
   "name": "SocraticKid Independence Rubric",
   "description": "Barem nội bộ đánh giá điểm tự lực của học sinh theo phương pháp Socratic",
   "scoring_rules": {
     "base_score": 100,
     "hint_penalty": 5,
-    "struggle_penalty": 10,
+    "step_penalties": {
+      "1": 1,
+      "2": 3,
+      "3_plus": 5
+    },
+    "struggle_penalty": 5,
+    "reveal_penalty": 40,
+    "reveal_not_understood_threshold": 5,
     "time_penalties": [
       {
         "threshold_seconds": 1800,

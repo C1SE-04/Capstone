@@ -50,6 +50,7 @@ import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import { cleanLatexForDisplay, preprocessLaTeX } from "@/lib/latex";
+import { UserMessageText } from "@/components/chat/UserMessageText";
 import ActiveLearningTable from "@/components/admin/ActiveLearningTable";
 
 import {
@@ -1708,14 +1709,10 @@ function AdminSafetyContent() {
                             </div>
                           </td>
                           <td className="px-4 py-3.5 max-w-[300px] align-middle">
-                            <div className="text-xs text-stone-700 py-1 leading-normal overflow-visible break-words [&>p]:m-0 [&_.katex]:text-[#8C4905] [&_.katex-html]:overflow-visible">
-                              <ReactMarkdown
-                                remarkPlugins={[remarkMath, remarkGfm]}
-                                rehypePlugins={[rehypeKatex]}
-                              >
-                                {preprocessLaTeX(item.student_question)}
-                              </ReactMarkdown>
-                            </div>
+                            <UserMessageText
+                              content={item.student_question}
+                              className="text-xs text-stone-700 py-1 leading-normal overflow-visible [&_.katex]:text-[#8C4905] [&_.katex-html]:overflow-visible"
+                            />
                           </td>
                           <td className="px-4 py-3">
                             <div className="flex flex-col gap-1 items-start">
@@ -1874,12 +1871,16 @@ function AdminSafetyContent() {
                             : "bg-stone-100 text-stone-800 rounded-tl-sm [&_.katex]:text-[#8C4905] [&>p]:m-0"
                         }`}
                       >
-                        <ReactMarkdown
-                          remarkPlugins={[remarkMath, remarkGfm]}
-                          rehypePlugins={[rehypeKatex]}
-                        >
-                          {preprocessLaTeX(msg.content)}
-                        </ReactMarkdown>
+                        {msg.sender_type === "USER" ? (
+                          <UserMessageText content={msg.content} />
+                        ) : (
+                          <ReactMarkdown
+                            remarkPlugins={[remarkMath, remarkGfm]}
+                            rehypePlugins={[rehypeKatex]}
+                          >
+                            {preprocessLaTeX(msg.content)}
+                          </ReactMarkdown>
+                        )}
                         <div className={`text-[10px] mt-1 opacity-60 ${msg.sender_type === "USER" ? "text-right text-orange-100" : "text-stone-400"}`}>
                           {new Date(msg.created_at).toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" })}
                         </div>

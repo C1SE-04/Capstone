@@ -20,6 +20,7 @@ import { UnderstandingButtons } from "./UnderstandingButtons";
 import { ImageZoomModal } from "./ImageZoomModal";
 import { SaveBookmarkButton } from "./SaveBookmarkButton";
 import { ReportIssueModal } from "./ReportIssueModal";
+import { UserMessageText } from "./UserMessageText";
 import { preprocessLaTeX } from "@/lib/latex";
 
 export type MessageProps = Message;
@@ -132,14 +133,10 @@ export function ChatMessage({
               )}
               {message.content && (
                 <div className="flex items-start gap-2">
-                  <div className="flex-1 break-words [&>p]:m-0 [&>p]:whitespace-pre-line [&_.katex]:text-white [&_.katex-html]:text-white">
-                    <ReactMarkdown
-                      remarkPlugins={[remarkGfm, remarkMath]}
-                      rehypePlugins={[[rehypeKatex, { strict: false, throwOnError: false }]]}
-                    >
-                      {preprocessLaTeX(message.content)}
-                    </ReactMarkdown>
-                  </div>
+                  <UserMessageText
+                    content={message.content}
+                    className="flex-1 [&_.katex]:text-current [&_.katex-html]:text-current"
+                  />
                   {isSending && (
                     <Loader2 size={16} className="animate-spin text-white/80 shrink-0 mt-1" />
                   )}

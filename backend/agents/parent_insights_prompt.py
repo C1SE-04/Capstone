@@ -128,7 +128,7 @@ def generate_parent_learning_insights(
             reason="Thiếu GEMINI_API_KEY cấu hình môi trường."
         )
 
-    genai.configure(api_key=key)
+    genai.configure(api_key=key, transport="rest")
 
     # US 10.3 (Task T10.3.3): Đọc parent_insight_model và backup_model động từ SystemConfigService
     from agents.gemini_failover import invoke_with_backup, resolve_agent_models
