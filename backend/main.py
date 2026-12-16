@@ -37,11 +37,13 @@ from scripts.cleanup_guests import cleanup_old_guest_sessions
 
 from redis_client import get_redis, close_redis
 
-# Tự động tạo bảng 'users' trong database nếu chưa có và đồng bộ cột Flashcard cho Sổ tay
+# Tự động tạo bảng 'users' trong database nếu chưa có và đồng bộ cột mới cho Sổ tay & Chấm điểm V2
 try:
     models.Base.metadata.create_all(bind=engine)
     from scripts.migrate_bookmark_flashcard import ensure_bookmark_flashcard_columns
+    from scripts.migrate_independence_scoring_v2 import ensure_independence_v2_columns
     ensure_bookmark_flashcard_columns()
+    ensure_independence_v2_columns()
 except Exception as _db_err:
     warnings.warn(f"[WARN] Không thể kết nối DB khi startup: {_db_err}", RuntimeWarning)
 

@@ -39,27 +39,43 @@ INDEPENDENCE_SCORES_COLUMNS = [
 ]
 
 
+def ensure_independence_v2_columns() -> None:
+    """Đảm bảo 9 cột Independence Scoring V2 tồn tại trên session_stats và independence_scores (PostgreSQL & SQLite)."""
+    dialect = engine.dialect.name
+    with engine.begin() as conn:
+        if dialect == "postgresql":
+            for col_name, col_def in SESSION_STATS_COLUMNS:
+                conn.execute(
+                    text(f"ALTER TABLE session_stats ADD COLUMN IF NOT EXISTS {col_name} {col_def};")
+                )
+            for col_name, col_def in INDEPENDENCE_SCORES_COLUMNS:
+                conn.execute(
+                    text(f"ALTER TABLE independence_scores ADD COLUMN IF NOT EXISTS {col_name} {col_def};")
+                )
+        else:
+            existing_ss = {
+                row[1]
+                for row in conn.execute(text("PRAGMA table_info(session_stats);")).fetchall()
+            }
+            for col_name, col_def in SESSION_STATS_COLUMNS:
+                if col_name not in existing_ss:
+                    conn.execute(text(f"ALTER TABLE session_stats ADD COLUMN {col_name} {col_def};"))
+
+            existing_ind = {
+                row[1]
+                for row in conn.execute(text("PRAGMA table_info(independence_scores);")).fetchall()
+            }
+            for col_name, col_def in INDEPENDENCE_SCORES_COLUMNS:
+                if col_name not in existing_ind:
+                    conn.execute(text(f"ALTER TABLE independence_scores ADD COLUMN {col_name} {col_def};"))
+
+
 def run_migration():
     print("=" * 64)
     print("  Migration: Independence Scoring V2 (session_stats & independence_scores)")
     print("=" * 64)
 
-    with engine.begin() as conn:
-        for col_name, col_def in SESSION_STATS_COLUMNS:
-            conn.execute(
-                text(
-                    f"ALTER TABLE session_stats ADD COLUMN IF NOT EXISTS {col_name} {col_def};"
-                )
-            )
-            print(f"[session_stats] Ensured column: {col_name}")
-
-        for col_name, col_def in INDEPENDENCE_SCORES_COLUMNS:
-            conn.execute(
-                text(
-                    f"ALTER TABLE independence_scores ADD COLUMN IF NOT EXISTS {col_name} {col_def};"
-                )
-            )
-            print(f"[independence_scores] Ensured column: {col_name}")
+    ensure_independence_v2_columns()
 
     inspector = inspect(engine)
     session_stats_cols = {c["name"] for c in inspector.get_columns("session_stats")}
