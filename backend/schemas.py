@@ -356,6 +356,12 @@ class LinkedStudentResponse(BaseModel):
     email: Optional[str] = None
     username: Optional[str] = None
     nickname: Optional[str] = None
+    grade: Optional[int] = None
+    is_active: bool = True
+    assigned_api_key_id: Optional[str] = None
+    assigned_api_key_label: Optional[str] = None
+    assigned_api_key_status: Optional[str] = None
+    owner_parent_id: Optional[str] = None
     created_at: datetime
 
     class Config:
@@ -1706,4 +1712,150 @@ class MessageLogConversationResponse(BaseModel):
     student_email: Optional[str] = None
     grade: Optional[int] = None
     messages: List[MessageLogConversationItem]
+
+
+# ==============================================================================
+# Phase 1 BYOK: Schemas cho Auth Phụ huynh, CRUD Tài khoản Con,
+# Kho API Key Phụ huynh, Admin Video Signature & Hướng dẫn API Key
+# ==============================================================================
+
+class ParentRegisterOtpRequest(BaseModel):
+    """Yêu cầu gửi mã OTP 6 chữ số để đăng ký tài khoản Phụ huynh."""
+    email: EmailStr
+    username: Optional[str] = None
+
+
+class ParentRegisterInput(BaseModel):
+    """Payload đăng ký Phụ huynh (POST /register)."""
+    username: str = Field(..., min_length=3, max_length=20)
+    email: EmailStr
+    password: str = Field(..., min_length=6, max_length=128)
+    otp_code: str = Field(..., min_length=6, max_length=6)
+
+
+class RegisterMonitorInput(BaseModel):
+    """Payload đăng ký Phụ huynh (POST /register/monitor)."""
+    email: EmailStr
+    password: str = Field(..., min_length=6, max_length=128)
+    username: Optional[str] = Field(None, min_length=3, max_length=20)
+    otp_code: str = Field(..., min_length=6, max_length=6)
+
+
+class StudentCreateRequest(BaseModel):
+    """Payload Phụ huynh tạo tài khoản Học sinh (POST /family/students)."""
+    nickname: Optional[str] = Field(None, max_length=100)
+    username: str = Field(..., min_length=3, max_length=20)
+    password: str = Field(..., min_length=6, max_length=128)
+    grade: int = Field(..., ge=4, le=9)
+    assigned_api_key_id: Optional[str] = None
+
+
+class StudentUpdateRequest(BaseModel):
+    """Payload Phụ huynh cập nhật thông tin / trạng thái khóa / API Key cho con (PUT /family/students/{student_id})."""
+    nickname: Optional[str] = Field(None, max_length=100)
+    grade: Optional[int] = Field(None, ge=4, le=9)
+    assigned_api_key_id: Optional[str] = None
+    is_active: Optional[bool] = None
+
+
+class ParentApiKeyCreateRequest(BaseModel):
+    """Payload thêm Google Gemini API Key vào kho gia đình."""
+    label: str = Field(..., min_length=1, max_length=100)
+    api_key: str = Field(..., min_length=10, max_length=256)
+    is_default: Optional[bool] = None
+
+
+class ParentApiKeyUpdateRequest(BaseModel):
+    """Payload cập nhật nhãn, thay key mới hoặc đặt mặc định."""
+    label: Optional[str] = Field(None, min_length=1, max_length=100)
+    api_key: Optional[str] = Field(None, min_length=10, max_length=256)
+    is_default: Optional[bool] = None
+
+
+class ParentApiKeyAssignedStudent(BaseModel):
+    """Thông tin học sinh đang được gán sử dụng API Key."""
+    student_id: str
+    username: Optional[str] = None
+    nickname: Optional[str] = None
+
+
+class ParentApiKeyResponse(BaseModel):
+    """Thông tin 1 API Key trả về cho Phụ huynh (KHÔNG bao giờ chứa key gốc)."""
+    id: str
+    label: str
+    key_masked: str
+    key_fingerprint: str
+    is_default: bool
+    status: str  # "ACTIVE" | "INVALID" | "QUOTA_EXCEEDED"
+    last_verified_at: Optional[datetime] = None
+    last_error_message: Optional[str] = None
+    is_shared_key: bool = False
+    assigned_students: List[ParentApiKeyAssignedStudent] = Field(default_factory=list)
+    created_at: datetime
+    updated_at: Optional[datetime] = None
+
+    class Config:
+        from_attributes = True
+
+
+class ParentApiKeyListResponse(BaseModel):
+    """Danh sách API Key trong kho gia đình."""
+    items: List[ParentApiKeyResponse] = Field(default_factory=list)
+    total: int = 0
+
+
+class ParentApiKeyVerifyResponse(BaseModel):
+    """Kết quả kiểm tra lại kết nối của một API Key."""
+    success: bool
+    key_id: str
+    status: str
+    message: str
+    last_verified_at: Optional[datetime] = None
+
+
+class CloudinaryVideoSignatureResponse(BaseModel):
+    """Chữ ký Direct Signed Upload Video lên Cloudinary (chỉ ADMIN)."""
+    signature: str
+    timestamp: int
+    api_key: str
+    cloud_name: str
+    folder: str
+    resource_type: str = "video"
+    max_file_size_bytes: int = 104857600
+    allowed_formats: List[str] = Field(default_factory=lambda: ["mp4", "webm", "mov"])
+
+
+class ApiKeyGuideResponse(BaseModel):
+    """Nội dung hướng dẫn lấy Google API Key cho Phụ huynh."""
+    source: str = "NONE"  # "CLOUDINARY" | "YOUTUBE" | "NONE"
+    video_url: Optional[str] = None
+    video_public_id: Optional[str] = None
+    thumbnail_url: Optional[str] = None
+    ai_studio_url: str = "https://aistudio.google.com/apikey"
+    steps: List[str] = Field(default_factory=list)
+    updated_at: Optional[str] = None
+
+
+class AdminApiKeyGuideUpdateRequest(BaseModel):
+    """Payload Admin cập nhật cấu hình Video / YouTube & các bước hướng dẫn lấy API Key."""
+    source: str = Field(..., pattern="^(CLOUDINARY|YOUTUBE|NONE)$")
+    video_url: Optional[str] = None
+    video_public_id: Optional[str] = None
+    thumbnail_url: Optional[str] = None
+    ai_studio_url: str = Field(default="https://aistudio.google.com/apikey", min_length=1, max_length=512)
+    steps: List[str] = Field(default_factory=list)
+
+
+class ByokErrorDetail(BaseModel):
+    """Chuẩn hóa payload lỗi BYOK / Auth dùng chung cho HTTP detail và SSE event: error."""
+    error_code: str
+    message: str
+    action_required: Optional[str] = None
+    parent_notified: Optional[bool] = None
+    error: Optional[str] = None
+    reason: Optional[str] = None
+    limit: Optional[int] = None
+    remaining: Optional[int] = None
+    retry_after_seconds: Optional[int] = None
+
 

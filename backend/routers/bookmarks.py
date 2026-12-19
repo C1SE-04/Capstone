@@ -22,6 +22,7 @@ from sqlalchemy import func
 from agents.problem_title_generator import generate_friendly_problem_title
 from agents.boundary_extractor import extract_problem_boundary
 from agents.flashcard_prompt import generate_flashcard_content
+from services.ai_key_resolver import AIKeyResolver, ByokResolutionError
 
 
 from database import get_db
@@ -338,12 +339,35 @@ def _to_bookmark_response(
     )
 
 
+def _resolve_bookmark_ai_key(db: Session, current_user: dict) -> tuple[Optional[str], bool]:
+    """
+    Lấy API Key cho luồng Sổ tay (Flashcard / Suggest Title):
+    - STUDENT: lấy key BYOK từ kho Phụ huynh (không fallback sang key hệ thống để tiết kiệm/tuân thủ BYOK).
+    - MONITOR: lấy key BYOK của chính phụ huynh.
+    - ADMIN / GUEST: dùng key hệ thống.
+    """
+    role = (current_user.get("role") or "").upper()
+    uid = current_user.get("id")
+    if role == "STUDENT":
+        ctx = AIKeyResolver.resolve_optional_for_student(db, uid)
+        return (ctx.api_key if ctx else None), False
+    if role == "MONITOR":
+        try:
+            ctx = AIKeyResolver.resolve_for_monitor(db, uid)
+            return ctx.api_key, False
+        except ByokResolutionError:
+            return None, False
+    return None, True
+
+
 def _extract_flashcard_via_ai(
     session_id: str,
     db: Session,
     target_time: Optional[datetime] = None,
     problem_snapshot: Optional[str] = None,
     attachment_url: Optional[str] = None,
+    api_key: Optional[str] = None,
+    allow_system_fallback: bool = True,
 ) -> tuple[schemas.FlashcardContent, Optional[str]]:
     """
     Chạy luồng AI Sổ Tay & Flashcard (flashcard_model, telemetry agent='Flashcard'):
@@ -372,7 +396,11 @@ def _extract_flashcard_via_ai(
     clean_problem_text = problem_snapshot
 
     if len(raw_messages) >= 2:
-        boundary_res = extract_problem_boundary(raw_messages)
+        boundary_res = extract_problem_boundary(
+            raw_messages,
+            api_key=api_key,
+            allow_system_fallback=allow_system_fallback,
+        )
         if boundary_res.filtered_messages:
             clean_messages = [
                 {
@@ -389,7 +417,11 @@ def _extract_flashcard_via_ai(
     if not clean_messages and problem_snapshot:
         clean_messages = [{"sender_type": "USER", "content": problem_snapshot}]
 
-    flashcard = generate_flashcard_content(clean_messages)
+    flashcard = generate_flashcard_content(
+        clean_messages,
+        api_key=api_key,
+        allow_system_fallback=allow_system_fallback,
+    )
     return flashcard, clean_problem_text
 
 
@@ -489,7 +521,13 @@ def suggest_problem_title(
             if first_ai_msg and first_ai_msg.content:
                 problem_text = first_ai_msg.content.strip()[:300]
 
-    result = generate_friendly_problem_title(problem_text=problem_text, grade=grade_val)
+    resolved_key, allow_sys_key = _resolve_bookmark_ai_key(db, current_user)
+    result = generate_friendly_problem_title(
+        problem_text=problem_text,
+        grade=grade_val,
+        api_key=resolved_key,
+        allow_system_fallback=allow_sys_key,
+    )
     return result
 
 @router.post("", response_model=schemas.BookmarkResponse, status_code=201)
@@ -545,6 +583,8 @@ def create_bookmark(
             existing = bm
             break
 
+    resolved_key, allow_sys_key = _resolve_bookmark_ai_key(db, current_user)
+
     if existing:
         # Nếu bookmark cũ chưa được đúc kết Flashcard AI, tự động chạy bổ sung
         clean_prob_for_existing = p_snap
@@ -555,6 +595,8 @@ def create_bookmark(
                 target_time=body.message_created_at or existing.created_at,
                 problem_snapshot=p_snap,
                 attachment_url=att_url,
+                api_key=resolved_key,
+                allow_system_fallback=allow_sys_key,
             )
             existing.problem_statement = flashcard_obj.problem_statement
             existing.key_takeaway = flashcard_obj.key_takeaway
@@ -568,6 +610,8 @@ def create_bookmark(
             auto_title_obj = generate_friendly_problem_title(
                 problem_text=clean_prob_for_existing or session.title or "Bài toán",
                 grade=student_grade,
+                api_key=resolved_key,
+                allow_system_fallback=allow_sys_key,
             )
             title_val = auto_title_obj.friendly_parent_title
 
@@ -614,6 +658,8 @@ def create_bookmark(
         target_time=body.message_created_at,
         problem_snapshot=p_snap,
         attachment_url=att_url,
+        api_key=resolved_key,
+        allow_system_fallback=allow_sys_key,
     )
 
     # US 8.1 (Task T8.3): Nếu học sinh để trống tiêu đề khi lưu, tự động dùng tên AI chuẩn sư phạm
@@ -621,7 +667,9 @@ def create_bookmark(
         student_grade = current_user.get("grade") or 5
         auto_title_obj = generate_friendly_problem_title(
             problem_text=clean_problem_text or p_snap or session.title or "Bài toán",
-            grade=student_grade
+            grade=student_grade,
+            api_key=resolved_key,
+            allow_system_fallback=allow_sys_key,
         )
         title_val = auto_title_obj.friendly_parent_title
 
@@ -1226,6 +1274,7 @@ def regenerate_bookmark_flashcard(
         raise HTTPException(status_code=403, detail="Bạn không có quyền chỉnh sửa bookmark này.")
 
     session = db.query(models.Session).filter(models.Session.id == bm.session_id).first()
+    resolved_key, allow_sys_key = _resolve_bookmark_ai_key(db, current_user)
 
     flashcard_obj, clean_problem_text = _extract_flashcard_via_ai(
         bm.session_id,
@@ -1233,6 +1282,8 @@ def regenerate_bookmark_flashcard(
         target_time=bm.created_at,
         problem_snapshot=bm.problem_snapshot,
         attachment_url=bm.attachment_url,
+        api_key=resolved_key,
+        allow_system_fallback=allow_sys_key,
     )
     bm.problem_statement = flashcard_obj.problem_statement
     bm.key_takeaway = flashcard_obj.key_takeaway
@@ -1244,6 +1295,8 @@ def regenerate_bookmark_flashcard(
         auto_title_obj = generate_friendly_problem_title(
             problem_text=clean_problem_text or bm.problem_snapshot or (session.title if session else None) or "Bài toán",
             grade=student_grade,
+            api_key=resolved_key,
+            allow_system_fallback=allow_sys_key,
         )
         bm.title = auto_title_obj.friendly_parent_title
 

@@ -93,7 +93,7 @@ export default function HowItWorksSection() {
             Muốn trải nghiệm cảm giác tự giải một bài toán?
           </h4>
           <p className="text-sm text-[#552B04]">
-            Học sinh có thể trải nghiệm ngay 5 lượt tương tác gợi mở mà không cần đăng ký tài khoản.
+            Học sinh có thể trải nghiệm ngay 10 lượt tương tác gợi mở mà không cần đăng ký tài khoản.
           </p>
         </div>
 

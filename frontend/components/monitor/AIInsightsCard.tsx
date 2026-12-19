@@ -112,7 +112,13 @@ export function AIInsightsCard({ studentId, studentName }: AIInsightsCardProps) 
       });
 
       if (!res.ok) {
-        throw new Error("Không thể tạo phân tích mới. Vui lòng thử lại sau.");
+        const errBody = await res.json().catch(() => null);
+        const detail = errBody?.detail;
+        const friendlyMessage =
+          (typeof detail === "string" ? detail : detail?.message) ||
+          errBody?.message ||
+          "Không thể tạo phân tích mới. Vui lòng thử lại sau.";
+        throw new Error(friendlyMessage);
       }
 
       // Tải lại dữ liệu vừa sinh

@@ -8,11 +8,10 @@
 "use client";
 
 import { usePathname, useRouter } from "next/navigation";
-import { History, Settings, Settings2, LogOut, X, UserPlus, LayoutDashboard, BookMarked, Trophy } from "lucide-react";
+import { History, Settings, Settings2, LogOut, X, LayoutDashboard, BookMarked, Trophy } from "lucide-react";
 import { useSession, signOut } from "next-auth/react";
 import { cn } from "@/lib/utils";
 import { useState, useEffect } from "react";
-import LinkStudentModal from "@/components/LinkStudentModal";
 
 interface SidebarProps {
   className?: string;
@@ -25,8 +24,6 @@ export function Sidebar({ className, isMobileOpen, setIsMobileOpen }: SidebarPro
   const router = useRouter();
   const { data: session } = useSession();
   const [showSettings, setShowSettings] = useState(false);
-  const [showLinkModal, setShowLinkModal] = useState(false);
-  const [linkedStudents, setLinkedStudents] = useState<string[]>([]);
 
   const isMonitor = (session?.user as any)?.role === "MONITOR";
 
@@ -36,10 +33,6 @@ export function Sidebar({ className, isMobileOpen, setIsMobileOpen }: SidebarPro
       router.replace("/dashboard/monitor");
     }
   }, [isMonitor, pathname, router]);
-
-  const handleLinkSuccess = (studentName: string) => {
-    setLinkedStudents((prev) => [...prev, studentName]);
-  };
 
   const navLinks = [
     ...(isMonitor
@@ -122,33 +115,7 @@ export function Sidebar({ className, isMobileOpen, setIsMobileOpen }: SidebarPro
               </button>
             );
           })}
-          {/* Nút Thêm học sinh — chỉ hiển thị cho Phụ huynh */}
-          {isMonitor && (
-            <button
-              id="add-student-btn"
-              onClick={() => {
-                setShowLinkModal(true);
-                setIsMobileOpen(false);
-              }}
-              className="w-full flex items-center gap-4 px-4 py-3 rounded-xl transition-all duration-200 font-semibold group text-[#8C4905] hover:bg-[#F7AD62]/20 hover:text-[#8C4905]"
-            >
-              <UserPlus size={20} className="text-[#C1762A] group-hover:text-[#8C4905] transition-colors" />
-              <span className="flex-1 text-left">Thêm học sinh</span>
-              {linkedStudents.length > 0 && (
-                <span className="bg-[#C1762A] text-white text-xs font-black rounded-full w-5 h-5 flex items-center justify-center">
-                  {linkedStudents.length}
-                </span>
-              )}
-            </button>
-          )}
         </nav>
-
-        {/* LinkStudentModal */}
-        <LinkStudentModal
-          isOpen={showLinkModal}
-          onClose={() => setShowLinkModal(false)}
-          onSuccess={handleLinkSuccess}
-        />
 
         {/* Settings Dropdown */}
         {showSettings && (

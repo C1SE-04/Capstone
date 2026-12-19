@@ -2,7 +2,6 @@ from typing import Dict, Any, List, Optional
 import os
 import re
 import json
-import google.generativeai as genai
 from schemas import (
     AcademicAlertGenerateRequest,
     AcademicAlertEmailResult,
@@ -140,21 +139,31 @@ def _fallback_safety_alert(req: SafetyAlertGenerateRequest, reason: str = "") ->
 # 3. HÀM GỌI GEMINI SINH EMAIL ALERT
 # =====================================================================
 
-def generate_academic_alert_email(
-    request_data: AcademicAlertGenerateRequest,
-    api_key: Optional[str] = None
-) -> AcademicAlertEmailResult:
-    """
-    Gọi Gemini API để sinh nội dung Email Cảnh Báo Học Tập Yếu chuẩn sư phạm.
-    Có cơ chế Fallback tự động khi mất kết nối hoặc API lỗi.
-    """
-    key = api_key or os.getenv("GEMINI_API_KEY")
+def _resolve_email_api_key(api_key: Optional[str], allow_system_fallback: bool) -> str:
+    clean = (api_key or "").strip()
+    if clean:
+        return clean
+    return os.getenv("GEMINI_API_KEY", "").strip() if allow_system_fallback else ""
+
+
+def _invoke_email_generation(
+    api_key: Optional[str],
+    allow_system_fallback: bool,
+    raise_on_api_error: bool,
+    prompt: str,
+    system_instruction: str,
+    parse_fn,
+    fallback_fn,
+):
+    key = _resolve_email_api_key(api_key, allow_system_fallback)
     if not key:
-        return _fallback_academic_alert(request_data, "Thiếu cấu hình GEMINI_API_KEY trong môi trường.")
+        reason = (
+            "Thiếu cấu hình GEMINI_API_KEY trong môi trường."
+            if allow_system_fallback
+            else "Chưa có Chìa khóa AI khả dụng của Phụ huynh."
+        )
+        return fallback_fn(reason)
 
-    genai.configure(api_key=key, transport="rest")
-
-    # US 10.3 (Task T10.3.3): Đọc email_model và backup_model động từ SystemConfigService
     from agents.gemini_failover import invoke_with_backup, resolve_agent_models
     model_name, backup_model = resolve_agent_models(
         config_key="email_model",
@@ -162,6 +171,40 @@ def generate_academic_alert_email(
         default_primary="gemini-3.1-flash-lite",
     )
 
+    def _call(target_model: str):
+        from middleware.gemini_telemetry import gateway_generate_with_telemetry
+        response = gateway_generate_with_telemetry(
+            api_key=key,
+            model_name=target_model,
+            contents=prompt,
+            agent_name="Email",
+            system_instruction=system_instruction,
+            temperature=0.2,
+            top_p=0.9,
+            max_output_tokens=1024,
+            response_mime_type="application/json",
+            timeout=20.0,
+        )
+        return parse_fn(response)
+
+    try:
+        return invoke_with_backup(model_name, backup_model, "Email", _call)
+    except Exception as e:
+        if raise_on_api_error:
+            raise
+        return fallback_fn(f"Lỗi gọi Gemini API: {str(e)}")
+
+
+def generate_academic_alert_email(
+    request_data: AcademicAlertGenerateRequest,
+    api_key: Optional[str] = None,
+    allow_system_fallback: bool = True,
+    raise_on_api_error: bool = False,
+) -> AcademicAlertEmailResult:
+    """
+    Gọi Gemini API qua `AIGatewayService` để sinh nội dung Email Cảnh Báo Học Tập Yếu chuẩn sư phạm.
+    Hỗ trợ `allow_system_fallback=False` để bắt buộc dùng BYOK key của Phụ huynh (fallback mẫu sẵn nếu hết key).
+    """
     # Format danh sách bài toán gần đây
     problems_lines = []
     for idx, p in enumerate(request_data.recent_problems, 1):
@@ -203,57 +246,33 @@ Chỉ xuất ra đúng định dạng JSON thuần túy theo cấu trúc:
 }}
 """
 
-    def _call_academic_email(target_model: str):
-        model = genai.GenerativeModel(
-            model_name=target_model,
-            system_instruction=ACADEMIC_ALERT_SYSTEM_INSTRUCTION
-        )
-        from middleware.gemini_telemetry import generate_with_telemetry
-        response = generate_with_telemetry(
-            model,
-            prompt,
-            target_model,
-            "Email",
-            generation_config={
-                "temperature": 0.2,
-                "top_p": 0.9,
-                "max_output_tokens": 1024,
-                "response_mime_type": "application/json",
-            }
-        )
-        data = json.loads(response.text.strip())
+    def _parse_academic(response) -> AcademicAlertEmailResult:
+        data = json.loads((response.text or "").strip())
         data["is_fallback"] = False
         return AcademicAlertEmailResult.model_validate(data)
 
-    try:
-        return invoke_with_backup(model_name, backup_model, "Email", _call_academic_email)
-    except Exception as e:
-        return _fallback_academic_alert(request_data, f"Lỗi gọi Gemini API: {str(e)}")
+    return _invoke_email_generation(
+        api_key=api_key,
+        allow_system_fallback=allow_system_fallback,
+        raise_on_api_error=raise_on_api_error,
+        prompt=prompt,
+        system_instruction=ACADEMIC_ALERT_SYSTEM_INSTRUCTION,
+        parse_fn=_parse_academic,
+        fallback_fn=lambda reason: _fallback_academic_alert(request_data, reason),
+    )
 
 
 def generate_safety_alert_email(
     request_data: SafetyAlertGenerateRequest,
-    api_key: Optional[str] = None
+    api_key: Optional[str] = None,
+    allow_system_fallback: bool = True,
+    raise_on_api_error: bool = False,
 ) -> SafetyAlertEmailResult:
     """
-    Gọi Gemini API để sinh nội dung Email Cảnh Báo Ngôn Từ Không Phù Hợp.
+    Gọi Gemini API qua `AIGatewayService` để sinh nội dung Email Cảnh Báo Ngôn Từ Không Phù Hợp.
     [CẬP NHẬT T9.10]: Giữ nguyên văn trích đoạn phát ngôn của học sinh (không che mờ dấu *)
     để phụ huynh nắm bắt trung thực mức độ cảm xúc của con.
     """
-    key = api_key or os.getenv("GEMINI_API_KEY")
-    if not key:
-        return _fallback_safety_alert(request_data, "Thiếu cấu hình GEMINI_API_KEY trong môi trường.")
-
-    genai.configure(api_key=key, transport="rest")
-
-    # US 10.3 (Task T10.3.3): Đọc email_model và backup_model động từ SystemConfigService
-    from agents.gemini_failover import invoke_with_backup, resolve_agent_models
-    model_name, backup_model = resolve_agent_models(
-        config_key="email_model",
-        env_var="GEMINI_EMAIL_MODEL",
-        default_primary="gemini-3.1-flash-lite",
-    )
-
     # Giữ nguyên văn tin nhắn của học sinh (không che mờ bằng dấu *)
     raw_message = request_data.original_message.strip() if request_data.original_message else ""
 
@@ -288,31 +307,19 @@ Chỉ xuất ra đúng định dạng JSON thuần túy theo cấu trúc:
 }}
 """
 
-    def _call_safety_email(target_model: str):
-        model = genai.GenerativeModel(
-            model_name=target_model,
-            system_instruction=SAFETY_ALERT_SYSTEM_INSTRUCTION
-        )
-        from middleware.gemini_telemetry import generate_with_telemetry
-        response = generate_with_telemetry(
-            model,
-            prompt,
-            target_model,
-            "Email",
-            generation_config={
-                "temperature": 0.2,
-                "top_p": 0.9,
-                "max_output_tokens": 1024,
-                "response_mime_type": "application/json",
-            }
-        )
-        data = json.loads(response.text.strip())
+    def _parse_safety(response) -> SafetyAlertEmailResult:
+        data = json.loads((response.text or "").strip())
         # Đảm bảo trường censored_snippet giữ nguyên văn phát ngôn gốc của con
         data["censored_snippet"] = data.get("censored_snippet") or raw_message
         data["is_fallback"] = False
         return SafetyAlertEmailResult.model_validate(data)
 
-    try:
-        return invoke_with_backup(model_name, backup_model, "Email", _call_safety_email)
-    except Exception as e:
-        return _fallback_safety_alert(request_data, f"Lỗi gọi Gemini API: {str(e)}")
+    return _invoke_email_generation(
+        api_key=api_key,
+        allow_system_fallback=allow_system_fallback,
+        raise_on_api_error=raise_on_api_error,
+        prompt=prompt,
+        system_instruction=SAFETY_ALERT_SYSTEM_INSTRUCTION,
+        parse_fn=_parse_safety,
+        fallback_fn=lambda reason: _fallback_safety_alert(request_data, reason),
+    )

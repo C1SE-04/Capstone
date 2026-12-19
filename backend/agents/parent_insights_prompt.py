@@ -1,7 +1,6 @@
 from typing import Dict, Any, List, Optional
 import os
 import json
-import google.generativeai as genai
 from schemas import AiInsightReportResponse
 
 # ==========================================
@@ -114,21 +113,21 @@ def generate_parent_learning_insights(
     total_not_understood_count: int,
     topic_breakdown: List[Dict[str, Any]],
     api_key: Optional[str] = None,
+    allow_system_fallback: bool = True,
+    raise_on_api_error: bool = False,
 ) -> Dict[str, Any]:
     """
-    Gọi Google Gemini API để sinh báo cáo nhận xét sư phạm dưới dạng Dict/JSON.
-    Hỗ trợ fallback an toàn nếu API lỗi.
+    Gọi Google Gemini API qua `AIGatewayService` để sinh báo cáo nhận xét sư phạm dưới dạng Dict/JSON.
+    Hỗ trợ fallback an toàn nếu API lỗi (hoặc propagate lỗi nếu `raise_on_api_error=True`).
     """
-    key = api_key or os.getenv("GEMINI_API_KEY")
+    key = (api_key or "").strip() or (os.getenv("GEMINI_API_KEY", "").strip() if allow_system_fallback else "")
     if not key:
         return _fallback_insights(
             student_name=student_name,
             total_problems=total_problems_completed,
             score=average_independence_score,
-            reason="Thiếu GEMINI_API_KEY cấu hình môi trường."
+            reason="Chưa có API Key khả dụng."
         )
-
-    genai.configure(api_key=key, transport="rest")
 
     # US 10.3 (Task T10.3.3): Đọc parent_insight_model và backup_model động từ SystemConfigService
     from agents.gemini_failover import invoke_with_backup, resolve_agent_models
@@ -157,14 +156,20 @@ def generate_parent_learning_insights(
     )
 
     def _call_insights_model(target_model: str):
-        model = genai.GenerativeModel(
+        from middleware.gemini_telemetry import gateway_generate_with_telemetry
+        response = gateway_generate_with_telemetry(
+            api_key=key,
             model_name=target_model,
+            contents=prompt_content,
+            agent_name="ParentReport",
             system_instruction=PARENT_INSIGHTS_SYSTEM_INSTRUCTION,
-            generation_config=generation_config,
+            temperature=0.25,
+            top_p=0.9,
+            max_output_tokens=1024,
+            response_mime_type="application/json",
+            timeout=30.0,
         )
-        from middleware.gemini_telemetry import generate_with_telemetry
-        response = generate_with_telemetry(model, prompt_content, target_model, "ParentReport")
-        raw_text = response.text.strip()
+        raw_text = (response.text or "").strip()
 
         # Dọn dẹp markdown nếu có
         if raw_text.startswith("```json"):
@@ -180,8 +185,18 @@ def generate_parent_learning_insights(
         return validated_report.model_dump()
 
     try:
-        return invoke_with_backup(model_name, backup_model, "ParentReport", _call_insights_model)
+        return invoke_with_backup(
+            model_name,
+            backup_model,
+            "ParentReport",
+            _call_insights_model,
+            skip_model_fallback_on_429=raise_on_api_error,
+        )
     except Exception as e:
+        if raise_on_api_error:
+            from services.ai_gateway_service import is_auth_error, is_quota_error
+            if is_auth_error(e) or is_quota_error(e):
+                raise
         print(f"[Cảnh báo AI Insights] Lỗi khi gọi Gemini sinh nhận xét sư phạm: {e}")
         fallback_data = _fallback_insights(
             student_name=student_name,

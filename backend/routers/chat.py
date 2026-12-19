@@ -1,25 +1,29 @@
+import inspect
 import os
 import time
+from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks
-import google.generativeai as genai
 from sqlalchemy.orm import Session
 import redis.asyncio as aioredis
 from redis_client import get_redis
 
 import models
 import schemas
+import dependencies
 import agents.orchestrator as orchestrator
 import orchestrator_bridge
 from database import get_db
 from rate_limit import check_guest_rate_limit
 from services.rate_limiter_service import RateLimiterService
 import services.system_config_service as system_config_service
+from services.ai_gateway_service import AIGatewayService, sanitize_error_message
+from services.ai_key_resolver import AIKeyResolver, ByokResolutionError
 
 router = APIRouter(tags=["Chat & AI"])
 
 from fastapi.responses import StreamingResponse
 from middleware.telemetry_middleware import increment_sse_session, decrement_sse_session
-from middleware.gemini_telemetry import generate_with_telemetry
+from middleware.gemini_telemetry import gateway_generate_with_telemetry
 
 
 def _tracked_sse_stream(generator, session_id: str | None = None):
@@ -27,14 +31,23 @@ def _tracked_sse_stream(generator, session_id: str | None = None):
     Bọc StreamingResponse generator:
       1. Đo chính xác số phiên SSE active qua TelemetryMiddleware.
       2. Ghi nhận mốc kết thúc stream (Stream DONE) để kích hoạt Socratic Cool-Down 5s cho câu kế tiếp.
+         (Bỏ qua ghi nhận cool-down nếu stream kết thúc bằng event: error hoặc exception).
     """
     increment_sse_session()
+    had_error_event = False
     try:
         for chunk in generator:
+            if isinstance(chunk, str) and (
+                chunk.startswith("event: error") or "\nevent: error" in chunk
+            ):
+                had_error_event = True
             yield chunk
+    except Exception:
+        had_error_event = True
+        raise
     finally:
         decrement_sse_session()
-        if session_id:
+        if session_id and not had_error_event:
             try:
                 # Ghi nhận mốc AI kết thúc câu trả lời vào Redis / Memory
                 RateLimiterService.record_ai_completion_sync(session_id)
@@ -59,9 +72,24 @@ async def chat_with_orchestrator(
     background_tasks: BackgroundTasks, 
     db: Session = Depends(get_db),
     redis: aioredis.Redis = Depends(get_redis),
+    current_user: Optional[dict] = Depends(dependencies.get_optional_current_user),
     _: None = Depends(check_guest_rate_limit),  # Task: Rate-limit 10 câu/24h cho Guest
 ):
     existing_session = None
+    if (
+        current_user is not None
+        and (current_user.get("role") or "").upper() == "STUDENT"
+        and request.session_id
+        and request.session_id.startswith("guest-")
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "error_code": "BYOK_REQUIRED_FOR_STUDENT",
+                "message": "Tài khoản học sinh đã đăng nhập không được sử dụng chế độ Khách (Guest).",
+            },
+        )
+
     # --- AUTO-CREATE GUEST SESSION IF NEEDED ---
     if request.session_id and request.session_id.startswith("guest-"):
         guest_user = db.query(models.User).filter(models.User.id == "guest-user-id").first()
@@ -95,6 +123,12 @@ async def chat_with_orchestrator(
                 status_code=404,
                 detail=f"Session '{request.session_id}' không tồn tại. Hãy tạo session qua POST /sessions trước."
             )
+
+        if existing_session.user_id != "guest-user-id":
+            if current_user is None:
+                raise HTTPException(status_code=401, detail="Authentication required for this session")
+            if existing_session.user_id != current_user["id"] and current_user.get("role") != "ADMIN":
+                raise HTTPException(status_code=403, detail="Access denied to this session")
 
         student_user_id = existing_session.user_id or "anonymous-student"
 
@@ -173,52 +207,83 @@ async def chat_with_orchestrator(
             if user_in_db and user_in_db.grade is not None:
                 effective_grade = user_in_db.grade
 
+    # Phase 1 BYOK: Phân giải API Key trước khi mở SSE StreamingResponse
+    try:
+        key_context = AIKeyResolver.resolve_for_chat(
+            db=db,
+            current_user=current_user,
+            session_id=request.session_id,
+            existing_session=existing_session,
+        )
+    except ByokResolutionError as byok_err:
+        raise byok_err.to_http_exception()
+
+    bridge_kwargs = {
+        "user_query": request.prompt,
+        "session_id": request.session_id,
+        "db": db,
+        "background_tasks": background_tasks,
+        "problem_context": request.problem_context,
+        "answer_status": request.answer_status,
+        "grade_level": effective_grade,  # US 6.2: lấy lớp học chuẩn xác từ DB
+        "attachment_url": request.attachment_url,  # US 6.4: Truyền link ảnh Cloudinary từ request
+    }
+    try:
+        sig = inspect.signature(orchestrator_bridge.process_query_with_orchestrator)
+        if "resolved_api_key" in sig.parameters or any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+        ):
+            bridge_kwargs["resolved_api_key"] = key_context.api_key
+        if "key_context" in sig.parameters or any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+        ):
+            bridge_kwargs["key_context"] = key_context
+    except Exception:
+        pass
+
     return StreamingResponse(
         _tracked_sse_stream(
-            orchestrator_bridge.process_query_with_orchestrator(
-                user_query=request.prompt, 
-                session_id=request.session_id, 
-                db=db, 
-                background_tasks=background_tasks,
-                problem_context=request.problem_context,
-                answer_status=request.answer_status,
-                grade_level=effective_grade,  # US 6.2: lấy lớp học chuẩn xác từ DB
-                attachment_url=request.attachment_url, # US 6.4: Truyền link ảnh Cloudinary từ request
-            ),
+            orchestrator_bridge.process_query_with_orchestrator(**bridge_kwargs),
             session_id=request.session_id,
         ),
         media_type="text/event-stream"
     )
 
 @router.post("/gemini/generate")
-def generate_gemini(request: schemas.GeminiRequest):
-    api_key = os.environ.get("GEMINI_API_KEY")
+def generate_gemini(
+    request: schemas.GeminiRequest,
+    current_user: dict = Depends(dependencies.require_role(["ADMIN"])),
+):
+    api_key = (os.environ.get("GEMINI_API_KEY") or "").strip()
     if not api_key:
         raise HTTPException(status_code=500, detail="Gemini API Key not configured")
-    
-    genai.configure(api_key=api_key, transport="rest")
+
     try:
-        model = genai.GenerativeModel("gemini-3.5-flash-lite")
-        response = generate_with_telemetry(model, request.prompt, "gemini-3.5-flash-lite", "Chat")
+        response = gateway_generate_with_telemetry(
+            api_key=api_key,
+            model_name="gemini-3.5-flash-lite",
+            contents=request.prompt,
+            agent_name="Chat",
+        )
         return {"response": response.text}
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_message(str(e)))
 
 @router.get("/gemini/models")
-def list_available_models():
-    api_key = os.environ.get("GEMINI_API_KEY")
+def list_available_models(
+    current_user: dict = Depends(dependencies.require_role(["ADMIN"])),
+):
+    api_key = (os.environ.get("GEMINI_API_KEY") or "").strip()
     if not api_key:
         raise HTTPException(status_code=500, detail="Gemini API Key not configured")
-    
-    genai.configure(api_key=api_key, transport="rest")
+
     try:
-        models = [
-            m.name for m in genai.list_models() 
-            if "generateContent" in m.supported_generation_methods
+        models_list = [
+            m.name for m in AIGatewayService.list_models(api_key)
         ]
-        return {"supported_models": models}
+        return {"supported_models": models_list}
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=sanitize_error_message(str(e)))
 
 @router.post("/chat/comprehension")
 def submit_comprehension_feedback(

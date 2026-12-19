@@ -16,6 +16,7 @@ from agents.independence_evaluator import (
     evaluate_independence,
     classify_mastery_level,
 )
+from services.ai_key_resolver import AIKeyResolver
 
 router = APIRouter(tags=["Independence"])
 
@@ -207,12 +208,21 @@ def save_independence_score(
     student_user = db.query(models.User).filter(models.User.id == resolved_student_id).first()
     student_grade = student_user.grade if (student_user and student_user.grade) else 5
 
+    # Phase 1 BYOK: Phân giải key BYOK tùy chọn từ phụ huynh (fallback heuristic nếu chưa có key/hết quota)
+    is_guest_student = (
+        resolved_student_id == "guest-user-id"
+        or (student_user is not None and (student_user.role or "").upper() == "GUEST")
+    )
+    resolved_key_ctx = None if is_guest_student else AIKeyResolver.resolve_optional_for_student(db, resolved_student_id)
+
     # Gọi kiểm tra phân loại bài tập & sinh tên (Fast-path SHA-256 + Gemini gộp 2 trong 1)
     dedup_result = check_problem_deduplication(
         db=db,
         student_id=resolved_student_id,
         current_problem=resolved_problem_text,
-        grade=student_grade
+        grade=student_grade,
+        api_key=resolved_key_ctx.api_key if resolved_key_ctx else None,
+        allow_system_fallback=is_guest_student,
     )
 
     # ── 4. R4 & US 9.2: TÍNH SỐ LẦN LẶP TRONG 24H (repeat_count) & ĐIỂM TRẦN (max_score) ──

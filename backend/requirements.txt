@@ -5,7 +5,9 @@ psycopg2-binary
 asyncpg>=0.30.0
 python-jose[cryptography]
 python-dotenv
-google-generativeai
+google-genai>=2.25.0
+cryptography>=42.0.0
+# google-generativeai (deprecated — đã thay thế hoàn toàn bằng google-genai)
 passlib[bcrypt]
 bcrypt==4.0.1
 email-validator

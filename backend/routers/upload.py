@@ -11,6 +11,7 @@ from typing import Optional
 
 import cloudinary
 import cloudinary.uploader
+import cloudinary.utils
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Query
 from fastapi.responses import JSONResponse
 
@@ -23,6 +24,11 @@ router = APIRouter(tags=["Upload & Cloudinary"])
 MAX_FILE_SIZE_BYTES = 5 * 1024 * 1024   # 5 MB (theo AC trong US 6.4)
 ALLOWED_CONTENT_TYPES = {"image/jpeg", "image/png", "image/webp"}
 UPLOAD_FOLDER = "socratickid/attachments"
+
+# ─── Cấu hình Direct Signed Upload Video hướng dẫn (Phase 1 BYOK) ─── #
+VIDEO_UPLOAD_FOLDER = "socratickid/guides"
+VIDEO_MAX_FILE_SIZE_BYTES = 104857600   # 100 MB
+VIDEO_ALLOWED_FORMATS = ["mp4", "webm", "mov"]
 
 
 def _get_cloudinary_config() -> dict:
@@ -150,4 +156,44 @@ def get_upload_signature(
         api_key=cfg["api_key"],
         cloud_name=cfg["cloud_name"],
         folder=folder,
+    )
+
+
+# ─────────────────────────────────────────────
+# GET /upload/video-signature
+# Tạo chữ ký SHA-256 cho Admin upload thẳng Video hướng dẫn lên Cloudinary
+# (resource_type="video", folder="socratickid/guides")
+# ─────────────────────────────────────────────
+@router.get("/upload/video-signature", response_model=schemas.CloudinaryVideoSignatureResponse)
+def get_video_upload_signature(
+    current_user: dict = Depends(dependencies.require_role(["ADMIN"])),
+):
+    """
+    Phase 1 BYOK (Admin-Video): Tạo chữ ký SHA-256 an toàn để Admin upload video hướng dẫn
+    lấy Google API Key trực tiếp lên Cloudinary (Direct Signed Upload).
+    - Chỉ cho phép role ADMIN (403 đối với STUDENT / MONITOR).
+    - Frontend gửi đúng các tham số đã ký (file, api_key, timestamp, folder, signature)
+      lên https://api.cloudinary.com/v1_1/{cloud_name}/video/upload.
+    """
+    cfg = _get_cloudinary_config()
+    _configure_cloudinary()
+
+    timestamp = int(time.time())
+    folder = VIDEO_UPLOAD_FOLDER
+
+    signature = cloudinary.utils.api_sign_request(
+        {"folder": folder, "timestamp": timestamp},
+        cfg["api_secret"],
+        algorithm="sha256",
+    )
+
+    return schemas.CloudinaryVideoSignatureResponse(
+        signature=signature,
+        timestamp=timestamp,
+        api_key=cfg["api_key"],
+        cloud_name=cfg["cloud_name"],
+        folder=folder,
+        resource_type="video",
+        max_file_size_bytes=VIDEO_MAX_FILE_SIZE_BYTES,
+        allowed_formats=list(VIDEO_ALLOWED_FORMATS),
     )

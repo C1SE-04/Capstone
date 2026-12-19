@@ -1,7 +1,6 @@
 from typing import List, Dict, Any, Optional
 import os
 import json
-import google.generativeai as genai
 from schemas import ProblemBoundaryResult, BoundaryMessageItem
 
 # ========================================================
@@ -49,9 +48,10 @@ def _format_conversation_for_gemini(messages: List[Dict[str, Any]]) -> str:
 def extract_problem_boundary(
     messages: List[Dict[str, Any]],
     api_key: Optional[str] = None,
+    allow_system_fallback: bool = True,
 ) -> ProblemBoundaryResult:
     """
-    Hàm phân tích ranh giới bài toán sử dụng Gemini API.
+    Hàm phân tích ranh giới bài toán sử dụng Gemini API qua `AIGatewayService`.
     Nếu có lỗi hoặc không có API key, tự động dùng Heuristic Fallback thông minh.
     """
     if not messages:
@@ -64,11 +64,10 @@ def extract_problem_boundary(
             is_fallback=True
         )
 
-    key = api_key or os.getenv("GEMINI_API_KEY")
+    key = (api_key or "").strip() or (os.getenv("GEMINI_API_KEY", "").strip() if allow_system_fallback else "")
     if not key:
-        return _heuristic_boundary_fallback(messages, reason="Không tìm thấy GEMINI_API_KEY")
+        return _heuristic_boundary_fallback(messages, reason="Không có API Key khả dụng")
 
-    genai.configure(api_key=key, transport="rest")
     from agents.gemini_failover import invoke_with_backup, resolve_agent_models
     model_name, backup_model = resolve_agent_models(
         config_key="flashcard_model",
@@ -96,16 +95,18 @@ Chỉ trả về JSON thuần túy theo cấu trúc:
 """
 
     def _call_boundary_model(target_model: str):
-        model = genai.GenerativeModel(
+        from middleware.gemini_telemetry import gateway_generate_with_telemetry
+        response = gateway_generate_with_telemetry(
+            api_key=key,
             model_name=target_model,
+            contents=prompt,
+            agent_name="Flashcard",
             system_instruction=BOUNDARY_EXTRACTION_SYSTEM_INSTRUCTION,
-            generation_config={"temperature": 0.1, "response_mime_type": "application/json"}
+            temperature=0.1,
+            response_mime_type="application/json",
+            timeout=12.0,
         )
-        from middleware.gemini_telemetry import generate_with_telemetry
-        response = generate_with_telemetry(
-            model, prompt, target_model, "Flashcard", request_options={"timeout": 12, "retry": None}
-        )
-        raw_text = response.text.strip()
+        raw_text = (response.text or "").strip()
 
         if raw_text.startswith("```json"):
             raw_text = raw_text[7:]

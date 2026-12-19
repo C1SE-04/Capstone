@@ -10,6 +10,7 @@ import { AssistantOwl, OwlEmotion } from "./AssistantOwl";
 import { useIdleTimer } from "@/hooks/useIdleTimer";
 // T6.16 – US 6.3: Modal thông báo "Bạn vẫn đang học chứ?"
 import { IdleModal } from "./IdleModal";
+import { ByokErrorModal, ByokErrorState } from "./ByokErrorModal";
 
 interface ChatWindowProps {
   messages: Message[];
@@ -38,6 +39,9 @@ interface ChatWindowProps {
   selectedChatKey?: number;
   /** T6.16: Session ID của cuộc hội thoại để gửi kèm restart timestamp */
   sessionId?: string;
+  /** Phase 1 BYOK: Thông báo lỗi thân thiện với linh vật Chú Cú */
+  byokError?: ByokErrorState | null;
+  onCloseByokError?: () => void;
 }
 
 export function ChatWindow({
@@ -53,6 +57,8 @@ export function ChatWindow({
   cooldownSeconds = 0,
   selectedChatKey = 0,
   sessionId,
+  byokError = null,
+  onCloseByokError,
 }: ChatWindowProps) {
   // Container cuộn của danh sách tin nhắn
   const scrollContainerRef = useRef<HTMLDivElement>(null);
@@ -367,6 +373,12 @@ export function ChatWindow({
         onContinue={handleContinueLearning}
         onStopLearning={handleStopLearning}
         sessionId={sessionId}
+      />
+
+      {/* Phase 1 BYOK: Hộp thoại Chú Cú thân thiện khi thiếu/lỗi Key hoặc bị khóa */}
+      <ByokErrorModal
+        error={byokError}
+        onClose={() => onCloseByokError?.()}
       />
     </div>
   );

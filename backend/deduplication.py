@@ -115,6 +115,8 @@ def check_problem_deduplication(
     current_problem: str,
     grade: Optional[int] = None,
     limit_history: int = 15,
+    api_key: Optional[str] = None,
+    allow_system_fallback: bool = True,
 ) -> ProblemClassificationResult:
     """
     Quy trình kiểm tra Deduplication & Sinh tên bài toán 2 tầng (Gộp T8.1 + T8.3):
@@ -238,7 +240,9 @@ def check_problem_deduplication(
     ai_result = classify_problem(
         current_problem=current_problem,
         history_problems=history_texts,
-        grade=grade
+        grade=grade,
+        api_key=api_key,
+        allow_system_fallback=allow_system_fallback,
     )
 
     if not recent_records and (ai_result.category == "EXACT_DUPLICATE" or ai_result.is_repeated_query):

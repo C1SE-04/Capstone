@@ -3,7 +3,8 @@ import random
 import string
 from datetime import datetime, timedelta, timezone
 import asyncio
-from fastapi import APIRouter, Depends, HTTPException, status, Request
+from typing import Optional, Dict, Any
+from fastapi import APIRouter, Depends, HTTPException, status, Request, Body
 from sqlalchemy.orm import Session
 from sqlalchemy import func, or_
 from fastapi.security import OAuth2PasswordRequestForm
@@ -95,7 +96,12 @@ def _request_otp_internal(
     )
 
     if recent_otp and recent_otp.last_sent_at:
-        elapsed = (now - recent_otp.last_sent_at).total_seconds()
+        last_sent = (
+            recent_otp.last_sent_at
+            if recent_otp.last_sent_at.tzinfo
+            else recent_otp.last_sent_at.replace(tzinfo=timezone.utc)
+        )
+        elapsed = (now - last_sent).total_seconds()
         if elapsed < OTP_RATE_LIMIT_SECONDS:
             wait = int(OTP_RATE_LIMIT_SECONDS - elapsed)
             raise HTTPException(
@@ -179,32 +185,151 @@ def _send_otp_email(to_email: str, otp_code: str, purpose: str):
         category="OTP",
     )
 
-@router.post("/register", response_model=schemas.UserResponse, status_code=status.HTTP_201_CREATED)
-def register_user(user_data: schemas.RegisterInput, db: Session = Depends(get_db)):
-    """
-    US 9.1 - T9.1:
-    Đăng ký tài khoản mới bằng username + mật khẩu (đồng bộ luồng Onboarding):
-    - Không yêu cầu email — giảm rào cản cho học sinh nhỏ tuổi.
-    - Tạo tài khoản với role='PENDING'.
-    - Frontend chuyển hướng sang /onboarding: chọn vai trò và khối lớp (học sinh)
-      hoặc nhập email + OTP (phụ huynh).
-    """
-    username = _validate_username(user_data.username)
+def _verify_registration_otp(email: str, otp_code: str, db: Session) -> models.EmailOtp:
+    """Xác thực OTP 6 chữ số cho luồng đăng ký Phụ huynh (purpose='PARENT_REGISTER')."""
+    clean_otp = (otp_code or "").strip()
+    if len(clean_otp) != 6 or not clean_otp.isdigit():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Mã OTP phải gồm đúng 6 chữ số.",
+        )
 
-    # Kiểm tra username chưa được dùng
-    existing = db.query(models.User).filter(
-        func.lower(models.User.username) == username
-    ).first()
-    if existing:
-        raise HTTPException(status_code=400, detail="Tên tài khoản đã tồn tại, vui lòng chọn tên khác.")
+    now = datetime.now(timezone.utc)
+    otp_record = (
+        db.query(models.EmailOtp)
+        .filter(
+            models.EmailOtp.email == email,
+            models.EmailOtp.purpose == "PARENT_REGISTER",
+            models.EmailOtp.is_used.is_(False),
+            models.EmailOtp.expires_at > now,
+        )
+        .order_by(models.EmailOtp.created_at.desc())
+        .first()
+    )
+
+    if not otp_record:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Mã OTP không hợp lệ hoặc đã hết hạn. Vui lòng yêu cầu gửi lại mã mới.",
+        )
+
+    if otp_record.attempts >= OTP_MAX_ATTEMPTS:
+        otp_record.is_used = True
+        db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Mã OTP đã bị khóa do nhập sai quá {OTP_MAX_ATTEMPTS} lần. Vui lòng yêu cầu mã mới.",
+        )
+
+    if otp_record.otp_code != clean_otp:
+        otp_record.attempts += 1
+        db.commit()
+        remaining = OTP_MAX_ATTEMPTS - otp_record.attempts
+        if remaining <= 0:
+            otp_record.is_used = True
+            db.commit()
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Mã OTP đã bị khóa do nhập sai quá {OTP_MAX_ATTEMPTS} lần. Vui lòng yêu cầu mã mới.",
+            )
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Mã OTP không đúng. Bạn còn {remaining} lần thử.",
+        )
+
+    otp_record.is_used = True
+    return otp_record
+
+
+def _check_parent_registration_conflicts(
+    db: Session,
+    email: str,
+    username: Optional[str] = None,
+) -> Optional[str]:
+    """Kiểm tra định dạng/trùng lặp username và email trước khi gửi OTP hoặc tạo tài khoản Phụ huynh."""
+    clean_username: Optional[str] = None
+    if username is not None:
+        clean_username = _validate_username(username)
+        existing_username = (
+            db.query(models.User)
+            .filter(func.lower(models.User.username) == clean_username)
+            .first()
+        )
+        if existing_username:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Tên tài khoản đã tồn tại, vui lòng chọn tên khác.",
+            )
+
+    existing_email = (
+        db.query(models.User)
+        .filter(func.lower(models.User.email) == email)
+        .first()
+    )
+    if existing_email:
+        if existing_email.oauth_provider == "google" or existing_email.google_id:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Email này đã được đăng nhập bằng tài khoản Google. Vui lòng sử dụng email khác hoặc đăng nhập bằng Google.",
+            )
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Email này đã tồn tại trong hệ thống. Vui lòng chọn email khác.",
+        )
+
+    return clean_username
+
+
+@router.post("/auth/register/request-otp", status_code=status.HTTP_200_OK)
+def request_parent_register_otp(
+    payload: schemas.ParentRegisterOtpRequest,
+    db: Session = Depends(get_db),
+):
+    """
+    Phase 1 BYOK: Gửi mã OTP 6 chữ số đến email để Phụ huynh hoàn tất đăng ký tài khoản.
+    Kiểm tra hợp lệ & trùng lặp username (nếu có) và email trước khi tạo/gửi OTP.
+    """
+    email = payload.email.lower().strip()
+    _check_parent_registration_conflicts(db=db, email=email, username=payload.username)
+
+    new_otp = _request_otp_internal(email=email, purpose="PARENT_REGISTER", db=db)
+    _send_otp_email(to_email=email, otp_code=new_otp.otp_code, purpose="PARENT_REGISTER")
+
+    return {
+        "success": True,
+        "message": f"Mã OTP đã được gửi đến {email}. Hiệu lực trong {OTP_EXPIRE_MINUTES} phút.",
+        "rate_limit_seconds": OTP_RATE_LIMIT_SECONDS,
+    }
+
+
+@router.post("/register", response_model=schemas.UserResponse, status_code=status.HTTP_201_CREATED)
+def register_user(user_data: schemas.ParentRegisterInput, db: Session = Depends(get_db)):
+    """
+    Phase 1 BYOK:
+    Chỉ cho phép Phụ huynh (role='MONITOR') đăng ký trực tiếp với username + email + password + OTP.
+    """
+    normalized_email = user_data.email.lower().strip()
+    password = user_data.password.strip() if user_data.password else ""
+    if len(password) < 6:
+        raise HTTPException(status_code=422, detail="Mật khẩu phải có ít nhất 6 ký tự.")
+
+    username = _check_parent_registration_conflicts(
+        db=db,
+        email=normalized_email,
+        username=user_data.username,
+    )
+
+    _verify_registration_otp(email=normalized_email, otp_code=user_data.otp_code, db=db)
 
     new_user = models.User(
+        id=uuid.uuid4().hex,
         username=username,
-        email=None,            # Học sinh không cần email
-        hashed_password=auth.hash_password(user_data.password),
-        role="PENDING",
+        email=normalized_email,
+        hashed_password=auth.hash_password(password),
+        role="MONITOR",
         grade=None,
-        email_verified=False,
+        email_verified=True,
+        is_active=True,
         session_version=1,
     )
     db.add(new_user)
@@ -213,56 +338,59 @@ def register_user(user_data: schemas.RegisterInput, db: Session = Depends(get_db
     return new_user
 
 
-@router.post("/register/student", response_model=schemas.UserResponse, status_code=status.HTTP_201_CREATED)
-def register(user_data: schemas.AuthInput, db: Session = Depends(get_db)):
-    normalized_email = user_data.email.lower().strip()
-    existing_user = db.query(models.User).filter(func.lower(models.User.email) == normalized_email).first()
-    if existing_user:
-        if existing_user.oauth_provider == "google" or existing_user.google_id:
-            raise HTTPException(
-                status_code=400,
-                detail="Email này đã được đăng nhập bằng tài khoản Google. Vui lòng sử dụng email khác hoặc đăng nhập bằng Google."
-            )
-        raise HTTPException(status_code=400, detail="Email này đã tồn tại trong hệ thống. Vui lòng chọn email khác.")
-
-    # Validate grade bắt buộc và hợp lệ cho STUDENT
-    if user_data.grade is None or user_data.grade not in range(4, 10):
-        raise HTTPException(status_code=422, detail="Lớp học phải là số từ 4 đến 9")
-
-    new_user = models.User(
-        email=normalized_email,
-        hashed_password=auth.hash_password(user_data.password),
-        role="STUDENT",
-        grade=user_data.grade
+@router.post("/register/student", status_code=status.HTTP_403_FORBIDDEN)
+def register(
+    user_data: Optional[Dict[str, Any]] = Body(default=None),
+    db: Session = Depends(get_db),
+):
+    """
+    Phase 1 BYOK: Khóa hoàn toàn luồng học sinh tự đăng ký.
+    Học sinh phải được Phụ huynh tạo tài khoản trong Bảng điều khiển Phụ huynh.
+    """
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail={
+            "error_code": "STUDENT_SELF_REGISTER_DISABLED",
+            "message": "Học sinh không thể tự đăng ký. Vui lòng nhờ Bố/Mẹ tạo tài khoản trong Bảng điều khiển Phụ huynh.",
+        },
     )
-    db.add(new_user)
-    db.commit()
-    db.refresh(new_user)
-    return new_user
+
 
 @router.post("/register/monitor", response_model=schemas.UserResponse, status_code=status.HTTP_201_CREATED)
-def register_monitor(user_data: schemas.AuthInput, db: Session = Depends(get_db)):
+def register_monitor(user_data: schemas.RegisterMonitorInput, db: Session = Depends(get_db)):
+    """
+    Phase 1 BYOK: Đăng ký tài khoản Phụ huynh (role='MONITOR') với email + OTP (+ username tùy chọn).
+    """
     normalized_email = user_data.email.lower().strip()
-    existing_user = db.query(models.User).filter(func.lower(models.User.email) == normalized_email).first()
-    if existing_user:
-        if existing_user.oauth_provider == "google" or existing_user.google_id:
-            raise HTTPException(
-                status_code=400,
-                detail="Email này đã được đăng nhập bằng tài khoản Google. Vui lòng sử dụng email khác hoặc đăng nhập bằng Google."
-            )
-        raise HTTPException(status_code=400, detail="Email này đã tồn tại trong hệ thống. Vui lòng chọn email khác.")
+    password = user_data.password.strip() if user_data.password else ""
+    if len(password) < 6:
+        raise HTTPException(status_code=422, detail="Mật khẩu phải có ít nhất 6 ký tự.")
+
+    username = _check_parent_registration_conflicts(
+        db=db,
+        email=normalized_email,
+        username=user_data.username,
+    )
+    if username is None:
+        username = _auto_gen_username_from_email(normalized_email, db)
+
+    _verify_registration_otp(email=normalized_email, otp_code=user_data.otp_code, db=db)
 
     new_user = models.User(
+        id=uuid.uuid4().hex,
+        username=username,
         email=normalized_email,
-        hashed_password=auth.hash_password(user_data.password),
-        role="MONITOR"
+        hashed_password=auth.hash_password(password),
+        role="MONITOR",
+        grade=None,
+        email_verified=True,
+        is_active=True,
+        session_version=1,
     )
     db.add(new_user)
     db.commit()
     db.refresh(new_user)
     return new_user
-
-from sqlalchemy import func
 
 @router.post("/login", response_model=schemas.TokenResponse)
 @router.post("/auth/login", response_model=schemas.TokenResponse)
@@ -361,6 +489,16 @@ async def login(
             client_ip=client_ip
         )
 
+    # Phase 1 BYOK: Chặn đăng nhập nếu tài khoản đang bị khóa (is_active == False)
+    if getattr(user, "is_active", True) is False:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "error_code": "ACCOUNT_LOCKED",
+                "message": "Tài khoản học tập của con đang được bố/mẹ tạm khóa.",
+            },
+        )
+
     raw_refresh_token = auth.create_refresh_token()
     refresh_token_db = models.RefreshToken(
         user_id=user.id,
@@ -414,20 +552,6 @@ def refresh_access_token(
             detail="Refresh token không hợp lệ"
         )
 
-    if stored_token.revoked:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Refresh token đã bị thu hồi"
-        )
-
-    now = datetime.now(timezone.utc)
-
-    if stored_token.expires_at < now:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Refresh token đã hết hạn"
-        )
-
     user = (
         db.query(models.User)
         .filter(models.User.id == stored_token.user_id)
@@ -438,6 +562,34 @@ def refresh_access_token(
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="User không tồn tại"
+        )
+
+    if getattr(user, "is_active", True) is False:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "error_code": "ACCOUNT_LOCKED",
+                "message": "Tài khoản học tập của con đang được bố/mẹ tạm khóa.",
+            },
+        )
+
+    if stored_token.revoked:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Refresh token đã bị thu hồi"
+        )
+
+    now = datetime.now(timezone.utc)
+
+    stored_expires = (
+        stored_token.expires_at
+        if stored_token.expires_at.tzinfo
+        else stored_token.expires_at.replace(tzinfo=timezone.utc)
+    )
+    if stored_expires < now:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Refresh token đã hết hạn"
         )
 
     # Token cũ không được sử dụng lại
@@ -516,12 +668,8 @@ def google_callback(
     is_new = False
 
     if not user:
-        # User hoàn toàn mới -> Tạo mới bản ghi user trong DB với role='PENDING' (chưa chọn vai trò)
-        is_new = True
-        initial_role = payload.role if (payload.role in ("STUDENT", "MONITOR")) else "PENDING"
-        initial_grade = payload.grade if (payload.grade and payload.grade in range(4, 10)) else None
-
-        # US 9.1: Tự động sinh username từ email Google
+        # Phase 1 BYOK: User Google mới -> tạo thẳng role='MONITOR', email_verified=True, is_new_user=False
+        is_new = False
         auto_username = _auto_gen_username_from_email(normalized_email, db)
 
         user = models.User(
@@ -531,15 +679,26 @@ def google_callback(
             google_id=resolved_google_id,
             oauth_provider="google",
             hashed_password=None,
-            role=initial_role,
-            grade=initial_grade,
-            email_verified=True,  # Google đã xác thực email -> đánh dấu luôn
+            role="MONITOR",
+            grade=None,
+            email_verified=True,
+            is_active=True,
             session_version=1,
         )
         db.add(user)
         db.commit()
         db.refresh(user)
     else:
+        # Kiểm tra tài khoản bị khóa trước khi cấp token
+        if getattr(user, "is_active", True) is False:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail={
+                    "error_code": "ACCOUNT_LOCKED",
+                    "message": "Tài khoản học tập của con đang được bố/mẹ tạm khóa.",
+                },
+            )
+
         # User đã tồn tại -> Liên kết google_id / oauth_provider nếu chưa có
         need_commit = False
         if resolved_google_id and not user.google_id:
@@ -548,19 +707,18 @@ def google_callback(
         if not user.oauth_provider:
             user.oauth_provider = "google"
             need_commit = True
-        if payload.grade and not user.grade and payload.grade in range(4, 10):
-            user.grade = payload.grade
+        if not user.email_verified:
+            user.email_verified = True
+            need_commit = True
+        if user.role == "PENDING":
+            user.role = "MONITOR"
+            user.grade = None
             need_commit = True
         if need_commit:
             db.commit()
             db.refresh(user)
 
-        # Xác định user có cần Onboarding không:
-        # Nếu role là PENDING hoặc là STUDENT nhưng chưa chọn lớp -> is_new = True
-        if user.role == "PENDING" or (user.role == "STUDENT" and user.grade is None):
-            is_new = True
-        else:
-            is_new = False
+        is_new = False
 
     # 3. Tạo Refresh Token lưu vào DB
     raw_refresh_token = auth.create_refresh_token()
@@ -613,21 +771,32 @@ def complete_onboarding(
     - Cập nhật thông tin user và cấp JWT mới nhất.
     """
     target_role = payload.role.upper().strip()
-    if target_role not in ("STUDENT", "MONITOR"):
-        raise HTTPException(status_code=400, detail="Vai trò phải là STUDENT hoặc MONITOR.")
-
-    grade_val = None
     if target_role == "STUDENT":
-        if payload.grade is None or payload.grade not in range(4, 10):
-            raise HTTPException(status_code=422, detail="Học sinh phải chọn khối lớp từ 4 đến 9.")
-        grade_val = payload.grade
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "error_code": "STUDENT_SELF_REGISTER_DISABLED",
+                "message": "Học sinh không thể tự đăng ký. Vui lòng nhờ Bố/Mẹ tạo tài khoản trong Bảng điều khiển Phụ huynh.",
+            },
+        )
+    if target_role != "MONITOR":
+        raise HTTPException(status_code=400, detail="Vai trò phải là MONITOR.")
 
     user = db.query(models.User).filter(models.User.id == current_user["id"]).first()
     if not user:
         raise HTTPException(status_code=404, detail="Người dùng không tồn tại.")
 
-    user.role = target_role
-    user.grade = grade_val
+    if getattr(user, "is_active", True) is False:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "error_code": "ACCOUNT_LOCKED",
+                "message": "Tài khoản học tập của con đang được bố/mẹ tạm khóa.",
+            },
+        )
+
+    user.role = "MONITOR"
+    user.grade = None
     user.session_version = (user.session_version or 1) + 1
     db.commit()
     db.refresh(user)
@@ -1158,20 +1327,26 @@ async def student_lookup_forgot_password(
             detail="Tên tài khoản này không thuộc về học sinh. Nếu bạn là Phụ huynh, vui lòng chọn tab 'Phụ huynh' để khôi phục mật khẩu bằng email."
         )
 
-    # 2. Tra cứu liên kết bảo trợ gia đình (hỗ trợ học sinh liên kết nhiều phụ huynh - Bug #416)
+    # 2. Tra cứu phụ huynh sở hữu (ưu tiên User.owner_parent_id, fallback sang parent_student_links)
     links = (
         db.query(models.ParentStudentLink)
         .filter(models.ParentStudentLink.student_id == student.id)
         .all()
     )
-    if not links:
+    parent_ids: list[str] = []
+    if getattr(student, "owner_parent_id", None):
+        parent_ids.append(student.owner_parent_id)
+    for l in links:
+        if l.parent_id and l.parent_id not in parent_ids:
+            parent_ids.append(l.parent_id)
+
+    if not parent_ids:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Tài khoản học sinh này chưa được liên kết với tài khoản Phụ huynh nào. Bé hãy nhờ Bố/Mẹ vào tài khoản Phụ huynh để kết nối nhé."
         )
 
     # 3. Tra cứu thông tin tất cả phụ huynh bảo trợ hợp lệ
-    parent_ids = [l.parent_id for l in links]
     parents = (
         db.query(models.User)
         .filter(models.User.id.in_(parent_ids))
@@ -1326,24 +1501,28 @@ def parent_reset_student_password(
             detail="Chỉ phụ huynh mới có quyền cấp lại mật khẩu cho học sinh."
         )
 
+    # Tra cứu học sinh
+    student = db.query(models.User).filter(models.User.id == student_id).first()
+
     # Kiểm tra quyền giám hộ chặt chẽ ngăn phụ huynh can thiệp tài khoản con nhà khác (AC7)
+    # Ưu tiên User.owner_parent_id, fallback sang ParentStudentLink
     if user_role != "ADMIN":
-        link = (
+        is_owner = student is not None and getattr(student, "owner_parent_id", None) == current_user["id"]
+        has_link = (
             db.query(models.ParentStudentLink)
             .filter(
                 models.ParentStudentLink.parent_id == current_user["id"],
-                models.ParentStudentLink.student_id == student_id
+                models.ParentStudentLink.student_id == student_id,
             )
             .first()
+            is not None
         )
-        if not link:
+        if not (is_owner or has_link):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Bạn không có quyền quản lý hoặc đổi mật khẩu cho học sinh này."
             )
 
-    # Tra cứu học sinh
-    student = db.query(models.User).filter(models.User.id == student_id).first()
     if not student:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

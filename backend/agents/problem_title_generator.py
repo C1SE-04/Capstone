@@ -3,7 +3,6 @@ import os
 import re
 import json
 import unicodedata
-import google.generativeai as genai
 from schemas import ProblemTitleResult
 
 # =====================================================================
@@ -235,10 +234,11 @@ def _heuristic_title_fallback(problem_text: str, grade: Optional[int] = None) ->
 def generate_friendly_problem_title(
     problem_text: str,
     grade: Optional[int] = None,
-    api_key: Optional[str] = None
+    api_key: Optional[str] = None,
+    allow_system_fallback: bool = True,
 ) -> ProblemTitleResult:
     """
-    Gọi Gemini API để tự động sinh tên bài toán mặc định (friendly_parent_title)
+    Gọi Gemini API qua `AIGatewayService` để tự động sinh tên bài toán mặc định (friendly_parent_title)
     theo cấu trúc chuẩn sư phạm: [Lớp X] [Chủ đề] – [Tên dạng toán].
     Nạp sẵn danh mục chuyên đề từ grade_curriculum.json vào ngữ cảnh để AI bám sát SGK.
     Nếu có lỗi hoặc chưa cấu hình API key, tự động dùng Heuristic Fallback an toàn.
@@ -247,7 +247,7 @@ def generate_friendly_problem_title(
         return _heuristic_title_fallback("Bài toán tổng hợp", grade=grade)
 
     clean_problem = problem_text.strip()
-    key = api_key or os.getenv("GEMINI_API_KEY")
+    key = (api_key or "").strip() or (os.getenv("GEMINI_API_KEY", "").strip() if allow_system_fallback else "")
     if not key:
         return _heuristic_title_fallback(clean_problem, grade=grade)
 
@@ -282,7 +282,6 @@ Chỉ trả về JSON thuần túy theo cấu trúc:
 """
 
     try:
-        genai.configure(api_key=key, transport="rest")
         from agents.gemini_failover import invoke_with_backup, resolve_agent_models
         model_name, backup_model = resolve_agent_models(
             config_key="classifier_model",
@@ -291,14 +290,17 @@ Chỉ trả về JSON thuần túy theo cấu trúc:
         )
 
         def _call_title_model(target_model: str):
-            model = genai.GenerativeModel(
+            from middleware.gemini_telemetry import gateway_generate_with_telemetry
+            response = gateway_generate_with_telemetry(
+                api_key=key,
                 model_name=target_model,
-                generation_config={"temperature": 0.1, "response_mime_type": "application/json"}
+                contents=prompt,
+                agent_name="Classifier",
+                temperature=0.1,
+                response_mime_type="application/json",
+                timeout=15.0,
             )
-
-            from middleware.gemini_telemetry import generate_with_telemetry
-            response = generate_with_telemetry(model, prompt, target_model, "Classifier")
-            raw_text = response.text.strip()
+            raw_text = (response.text or "").strip()
 
             # Làm sạch markdown nếu có
             if raw_text.startswith("```json"):

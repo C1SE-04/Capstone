@@ -31,6 +31,8 @@ import models
 from database import engine
 
 import asyncio
+import importlib
+import importlib.util
 # Import các routers
 from routers import auth, users, chat, sessions
 from scripts.cleanup_guests import cleanup_old_guest_sessions
@@ -42,8 +44,10 @@ try:
     models.Base.metadata.create_all(bind=engine)
     from scripts.migrate_bookmark_flashcard import ensure_bookmark_flashcard_columns
     from scripts.migrate_independence_scoring_v2 import ensure_independence_v2_columns
+    from scripts.migrate_phase1_byok import ensure_phase1_byok_schema
     ensure_bookmark_flashcard_columns()
     ensure_independence_v2_columns()
+    ensure_phase1_byok_schema()
 except Exception as _db_err:
     warnings.warn(f"[WARN] Không thể kết nối DB khi startup: {_db_err}", RuntimeWarning)
 
@@ -109,6 +113,9 @@ from routers import admin_message_logs  # US 10.4 (Task T10.4.7): Nhật ký Tin
 app.include_router(admin_message_logs.router)
 from routers import contact  # US 11.5: Feedback & Contact Hub
 app.include_router(contact.router)
+if importlib.util.find_spec("routers.parent_keys") is not None:
+    parent_keys = importlib.import_module("routers.parent_keys")
+    app.include_router(parent_keys.router)
 
 
 

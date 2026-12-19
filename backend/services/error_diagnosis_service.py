@@ -16,7 +16,6 @@ import logging
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
 from typing import Dict, Any, Optional, Union
 from sqlalchemy.orm import Session
-import google.generativeai as genai
 
 from schemas import AiDiagnosisData
 from agents.rca_prompt import (
@@ -48,10 +47,8 @@ class ErrorDiagnosisService:
             self.primary_model = "gemini-3.5-flash"
             self.backup_model = "gemini-3.8-flash"
 
-        # 2. Khởi tạo Gemini API Client
+        # 2. Lấy GEMINI_API_KEY hệ thống (Admin RCA luôn dùng system key qua AIGatewayService)
         self.api_key = os.getenv("GEMINI_API_KEY", "").strip()
-        if self.api_key:
-            genai.configure(api_key=self.api_key, transport="rest")
 
     def _extract_error_dict(self, error_input: Union[Dict[str, Any], Any, None]) -> Dict[str, Any]:
         """Chuẩn hóa đầu vào (dict, ORM SystemError hoặc None) thành dictionary thuần túy an toàn."""
@@ -86,26 +83,32 @@ class ErrorDiagnosisService:
 
     def _call_gemini_raw(self, model_name: str, prompt: str, timeout_seconds: int) -> str:
         """
-        Thực hiện gọi Gemini API đồng bộ bọc trong ThreadPoolExecutor để bắt Timeout chính xác.
+        Thực hiện gọi Gemini API đồng bộ qua AIGatewayService bọc trong ThreadPoolExecutor để bắt Timeout chính xác.
         """
         def _invoke():
-            model = genai.GenerativeModel(
-                model_name=model_name,
-                system_instruction=RCA_SYSTEM_INSTRUCTION,
-                generation_config=GEMINI_RCA_GENERATION_CONFIG,
-            )
-            # Thử tận dụng telemetry middleware nếu có
-            try:
-                from middleware.gemini_telemetry import generate_with_telemetry
-                response = generate_with_telemetry(model, prompt, model_name, "Admin-RCA")
-            except Exception:
-                response = model.generate_content(prompt)
+            from middleware.gemini_telemetry import gateway_generate_with_telemetry
 
+            cfg = GEMINI_RCA_GENERATION_CONFIG or {}
+            response = gateway_generate_with_telemetry(
+                api_key=self.api_key,
+                model_name=model_name,
+                contents=prompt,
+                agent_name="Admin-RCA",
+                system_instruction=RCA_SYSTEM_INSTRUCTION,
+                temperature=float(cfg.get("temperature", 0.2)),
+                top_p=float(cfg.get("top_p", 0.9)),
+                max_output_tokens=int(cfg.get("max_output_tokens", 1024)),
+                response_mime_type=cfg.get("response_mime_type", "application/json"),
+                timeout=float(timeout_seconds),
+            )
             return response.text if response and hasattr(response, "text") else ""
 
-        with ThreadPoolExecutor(max_workers=1) as executor:
+        executor = ThreadPoolExecutor(max_workers=1)
+        try:
             future = executor.submit(_invoke)
             return future.result(timeout=timeout_seconds)
+        finally:
+            executor.shutdown(wait=False)
 
     def _local_heuristic_fallback(self, error_data: Dict[str, Any], reason: str) -> AiDiagnosisData:
         """

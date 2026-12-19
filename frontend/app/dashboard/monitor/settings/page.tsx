@@ -14,6 +14,7 @@ import { useRouter } from "next/navigation";
 import { useSession } from "next-auth/react";
 import { ArrowLeft, Mail, Lock, CheckCircle2, AlertCircle, Loader2, ShieldCheck, Clock } from "lucide-react";
 import OtpModal from "@/components/OtpModal";
+import ApiKeyManager from "@/components/monitor/ApiKeyManager";
 
 interface UserProfile {
   id?: number;
@@ -280,6 +281,9 @@ export default function MonitorSettingsPage() {
           </div>
         </div>
       </div>
+
+      {/* Kho Chìa khóa AI (Google API Key) */}
+      <ApiKeyManager />
 
       {/* Form Đổi Email nhận thông báo cảnh báo (US 9.1 - T9.5) */}
       <div className="bg-white rounded-2xl shadow-sm border border-[#F1CCA6] p-6">

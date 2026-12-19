@@ -55,6 +55,30 @@ async def check_guest_rate_limit(
     if not session_id.startswith("guest-"):
         return
 
+    # Phase 1 BYOK: Chặn học sinh đã đăng nhập gửi session_id="guest-..." để lách BYOK
+    auth_header = request.headers.get("Authorization") or request.headers.get("authorization") or ""
+    if auth_header.lower().startswith("bearer "):
+        token = auth_header.split(" ", 1)[1].strip()
+        if token:
+            try:
+                from jose import jwt
+                import auth as _auth_mod
+
+                payload = jwt.decode(token, _auth_mod.SECRET_KEY, algorithms=[_auth_mod.ALGORITHM])
+                token_role = (payload.get("role") or "").upper()
+                if token_role == "STUDENT":
+                    raise HTTPException(
+                        status_code=403,
+                        detail={
+                            "error_code": "BYOK_REQUIRED_FOR_STUDENT",
+                            "message": "Tài khoản học sinh đã đăng nhập không được sử dụng chế độ Khách (Guest).",
+                        },
+                    )
+            except HTTPException:
+                raise
+            except Exception:
+                pass
+
     # Lấy cấu hình động từ Admin Settings (US 10.3 / US 11.1)
     try:
         sys_settings = system_config_service.get_system_settings(db)
@@ -62,11 +86,8 @@ async def check_guest_rate_limit(
     except Exception:
         guest_max = GUEST_MAX_REQUESTS
 
-    # Lấy IP của người dùng (hỗ trợ cả trường hợp chạy sau Nginx/Proxy)
-    client_ip = request.client.host
-    forwarded_for = request.headers.get("X-Forwarded-For")
-    if forwarded_for:
-        client_ip = forwarded_for.split(",")[0].strip()
+    # Lấy IP của người dùng an toàn (hỗ trợ proxy và trường hợp request.client is None)
+    client_ip = RateLimiterService.extract_client_ip(request)
 
     # Dùng IP thay vì session_id để chặn mánh khoé ẩn danh / xoá cache
     redis_key = f"guest_rate_limit_ip:{client_ip}"
@@ -86,6 +107,10 @@ async def check_guest_rate_limit(
             
             # Tính thời gian còn lại (giây) để thông báo cho người dùng
             ttl = await redis.ttl(redis_key)
+            if ttl is None or ttl < 0:
+                ttl = 1
+            else:
+                ttl = max(1, int(ttl))
             hours_left = max(0, ttl // 3600)
             minutes_left = max(1, (ttl % 3600) // 60)
 
@@ -95,6 +120,7 @@ async def check_guest_rate_limit(
                 detail={
                     "error": "rate_limit_exceeded",
                     "reason": "GUEST_LIMIT",
+                    "error_code": "GUEST_LIMIT_REACHED",
                     "message": (
                         f"Bạn đã sử dụng hết {guest_max} câu hỏi miễn phí trong 24 giờ. "
                         f"Vui lòng đăng ký tài khoản để tiếp tục học không giới hạn, "
@@ -136,6 +162,7 @@ async def check_guest_rate_limit(
                 detail={
                     "error": "rate_limit_exceeded",
                     "reason": "GUEST_LIMIT",
+                    "error_code": "GUEST_LIMIT_REACHED",
                     "message": f"Bạn đã sử dụng hết {guest_max} câu hỏi dùng thử hôm nay. Vui lòng đăng ký để tiếp tục.",
                     "limit": guest_max,
                     "remaining": 0,

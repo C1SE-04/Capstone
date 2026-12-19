@@ -1,21 +1,16 @@
 """
 US 10.2 - Telemetry: Thu thập Token Usage & TTFT từ Gemini (T10.2.2)
 ======================================================================
-Module này cung cấp các hàm wrapper để gọi Gemini API và tự động
-ghi nhận:
-  - prompt_tokens, completion_tokens (từ response.usage_metadata)
+Module này cung cấp các hàm wrapper để gọi Gemini API qua `AIGatewayService` (`google-genai`)
+và tự động ghi nhận:
+  - prompt_tokens, completion_tokens (từ response.usage_metadata hoặc chunk.usage_metadata)
   - TTFT – Time To First Token (ms, chỉ áp dụng cho streaming)
 
 Dữ liệu được đẩy vào telemetry_queue để TelemetryBatchWorker gom ghi
 Redis và DB mà không làm chậm luồng phản hồi học sinh.
-
-Cách dùng trong router.py:
-    from middleware.telemetry_middleware import telemetry_queue
-    from middleware.gemini_telemetry import stream_with_telemetry, generate_with_telemetry
 """
 
 import time
-import asyncio
 from typing import Generator, Any, Optional
 
 from middleware.telemetry_middleware import telemetry_queue, push_error_429_event
@@ -23,7 +18,7 @@ from middleware.telemetry_middleware import telemetry_queue, push_error_429_even
 
 def _is_429_exception(err: Exception) -> bool:
     """Kiểm tra ngoại lệ có phải lỗi rate-limit / quota 429 từ Gemini hay không."""
-    if getattr(err, "code", None) == 429:
+    if getattr(err, "code", None) == 429 or getattr(err, "status_code", None) == 429:
         return True
     err_str = str(err).lower()
     return (
@@ -92,48 +87,30 @@ def _safe_chunk_text(chunk: Any) -> str:
         return ""
 
 
+def _extract_usage_counts(obj: Any) -> tuple[int, int]:
+    """Trích xuất (prompt_tokens, completion_tokens) an toàn từ response hoặc stream chunk."""
+    try:
+        meta = getattr(obj, "usage_metadata", None)
+        if meta:
+            p = getattr(meta, "prompt_token_count", None) or 0
+            c = getattr(meta, "candidates_token_count", None) or 0
+            return int(p), int(c)
+    except Exception:
+        pass
+    return 0, 0
+
+
 # Giá tiền mỗi 1 triệu token theo bảng giá Gemini API thực tế (USD)
-# Nguồn: https://ai.google.dev/gemini-api/docs/models/gemini#gemini-2.5-flash
 _MODEL_PRICING: dict[str, dict[str, float]] = {
-    # ── Bộ Model Hiện Hành (US 10.3 - 6 Phân Hệ) ─────────────────────────────
-    "gemini-3.8-flash": {
-        "prompt": 0.10,        # USD / 1M prompt tokens (Chat Socratic chính)
-        "completion": 0.40,    # USD / 1M completion tokens
-    },
-    "gemini-3.5-flash": {
-        "prompt": 0.075,       # USD / 1M prompt tokens (Báo cáo phụ huynh)
-        "completion": 0.30,
-    },
-    "gemini-3.5-flash-lite": {
-        "prompt": 0.0375,      # USD / 1M prompt tokens (Flashcard & Dự phòng)
-        "completion": 0.15,
-    },
-    "gemini-3.1-flash-lite": {
-        "prompt": 0.030,       # USD / 1M prompt tokens (Classifier & Email - siêu tiết kiệm)
-        "completion": 0.12,
-    },
-    # ── Các Model Dự Phòng & Phiên Bản LTS ───────────────────────────────────
-    "gemini-2.5-flash": {
-        "prompt": 0.075,
-        "completion": 0.30,
-    },
-    "gemini-2.0-flash": {
-        "prompt": 0.075,
-        "completion": 0.30,
-    },
-    "gemini-2.0-flash-lite": {
-        "prompt": 0.0375,
-        "completion": 0.15,
-    },
-    "gemini-1.5-pro": {
-        "prompt": 1.25,
-        "completion": 5.00,
-    },
-    # Fallback cho các model không có trong bảng
-    "default": {
-        "prompt": 0.075,
-        "completion": 0.30,
-    },
+    "gemini-3.8-flash": {"prompt": 0.10, "completion": 0.40},
+    "gemini-3.5-flash": {"prompt": 0.075, "completion": 0.30},
+    "gemini-3.5-flash-lite": {"prompt": 0.0375, "completion": 0.15},
+    "gemini-3.1-flash-lite": {"prompt": 0.030, "completion": 0.12},
+    "gemini-2.5-flash": {"prompt": 0.075, "completion": 0.30},
+    "gemini-2.0-flash": {"prompt": 0.075, "completion": 0.30},
+    "gemini-2.0-flash-lite": {"prompt": 0.0375, "completion": 0.15},
+    "gemini-1.5-pro": {"prompt": 1.25, "completion": 5.00},
+    "default": {"prompt": 0.075, "completion": 0.30},
 }
 
 
@@ -142,10 +119,7 @@ def _calc_cost_usd(
     completion_tokens: int,
     model_name: str,
 ) -> float:
-    """
-    Tính chi phí API ước tính (USD) dựa trên số token và model.
-    Làm tròn 6 chữ số thập phân.
-    """
+    """Tính chi phí API ước tính (USD) dựa trên số token và model. Làm tròn 6 chữ số thập phân."""
     pricing = _MODEL_PRICING.get(model_name, _MODEL_PRICING["default"])
     cost = (
         (prompt_tokens / 1_000_000) * pricing["prompt"]
@@ -162,10 +136,7 @@ def _push_token_event(
     ttft_ms: Optional[int] = None,
     finish_reason: Optional[int] = None,
 ) -> None:
-    """
-    Đẩy sự kiện token usage vào telemetry_queue bất đồng bộ.
-    Không làm block nếu queue đầy.
-    """
+    """Đẩy sự kiện token usage vào telemetry_queue bất đồng bộ (không block nếu queue đầy)."""
     cost_usd = _calc_cost_usd(prompt_tokens, completion_tokens, model_name)
 
     if finish_reason == 2:
@@ -178,14 +149,13 @@ def _push_token_event(
         "total_tokens": prompt_tokens + completion_tokens,
         "cost_usd": cost_usd,
         "model_name": model_name,
-        "agent_name": agent_name,   # 'Chat' | 'Classifier' | 'Flashcard' | 'ParentReport' | 'Email' | 'Fallback'
-        "ttft_ms": ttft_ms,         # None nếu là non-streaming
+        "agent_name": agent_name,
+        "ttft_ms": ttft_ms,
         "finish_reason": finish_reason,
     }
     try:
         telemetry_queue.put_nowait(event)
     except Exception:
-        # Queue đầy hoặc lỗi bất ngờ: im lặng, không làm ảnh hưởng luồng chat
         pass
 
 
@@ -198,12 +168,8 @@ def stream_with_telemetry(
     **kwargs: Any,
 ) -> Generator[str, None, None]:
     """
-    Wrapper cho model.generate_content(stream=True).
-
-    Đo TTFT (thời gian nhận được chunk chữ đầu tiên) và thu thập
-    usage_metadata + finish_reason sau khi stream kết thúc, rồi đẩy vào telemetry_queue.
-
-    Trả về generator text chunk giống hệt gọi Gemini stream thông thường.
+    Wrapper telemetry tương thích cả iterator từ `AIGatewayService.generate_content_stream`
+    lẫn đối tượng có `.generate_content(..., stream=True)` (tương thích ngược test).
     """
     start_time = time.perf_counter()
     ttft_ms: Optional[int] = None
@@ -212,16 +178,26 @@ def stream_with_telemetry(
     finish_reason: Optional[int] = None
 
     try:
-        kwargs.setdefault("request_options", {"timeout": 30, "retry": None})
-        response = model.generate_content(call_payload, stream=True, **kwargs)
+        if hasattr(model, "generate_content"):
+            kwargs.setdefault("request_options", {"timeout": 30, "retry": None})
+            response = model.generate_content(call_payload, stream=True, **kwargs)
+        else:
+            # `model` đã là stream iterator hoặc callable trả iterator
+            response = model(call_payload) if callable(model) else model
 
         for chunk in response:
             chunk_fr = extract_finish_reason(chunk)
             if chunk_fr is not None:
                 finish_reason = chunk_fr
 
+            # SDK google-genai gắn usage_metadata trực tiếp trên từng chunk
+            c_prompt, c_comp = _extract_usage_counts(chunk)
+            if c_prompt > 0:
+                prompt_tokens = c_prompt
+            if c_comp > 0:
+                completion_tokens = c_comp
+
             chunk_text = _safe_chunk_text(chunk)
-            # Đo TTFT tại chunk chữ đầu tiên có nội dung thực
             if ttft_ms is None and chunk_text:
                 ttft_ms = int((time.perf_counter() - start_time) * 1000)
 
@@ -234,15 +210,12 @@ def stream_with_telemetry(
         if telemetry_meta is not None:
             telemetry_meta["finish_reason"] = finish_reason
 
-        # Sau khi stream kết thúc, đọc usage_metadata
-        # Gemini SDK tích lũy metadata vào response.usage_metadata sau khi stream xong
-        try:
-            meta = response.usage_metadata
-            if meta:
-                prompt_tokens = meta.prompt_token_count or 0
-                completion_tokens = meta.candidates_token_count or 0
-        except Exception:
-            pass
+        # Nếu response có usage_metadata tổng hợp ở root (SDK cũ / mock), ưu tiên nếu chưa có
+        r_prompt, r_comp = _extract_usage_counts(response)
+        if r_prompt > 0:
+            prompt_tokens = r_prompt
+        if r_comp > 0:
+            completion_tokens = r_comp
 
         _push_token_event(
             prompt_tokens,
@@ -267,14 +240,16 @@ def generate_with_telemetry(
     **kwargs: Any,
 ) -> Any:
     """
-    Wrapper cho model.generate_content(stream=False).
-
-    Thu thập usage_metadata + finish_reason và đẩy vào telemetry_queue.
-    Trả về response object gốc để caller dùng bình thường.
+    Wrapper telemetry tương thích cả `AIGatewayService` response lẫn `.generate_content(stream=False)`.
     """
     try:
-        kwargs.setdefault("request_options", {"timeout": 30, "retry": None})
-        response = model.generate_content(call_payload, stream=False, **kwargs)
+        if hasattr(model, "generate_content"):
+            kwargs.setdefault("request_options", {"timeout": 30, "retry": None})
+            response = model.generate_content(call_payload, stream=False, **kwargs)
+        elif callable(model):
+            response = model(call_payload)
+        else:
+            response = model
     except Exception as err:
         if _is_429_exception(err):
             push_error_429_event()
@@ -284,15 +259,7 @@ def generate_with_telemetry(
     if telemetry_meta is not None:
         telemetry_meta["finish_reason"] = finish_reason
 
-    prompt_tokens = 0
-    completion_tokens = 0
-    try:
-        meta = response.usage_metadata
-        if meta:
-            prompt_tokens = meta.prompt_token_count or 0
-            completion_tokens = meta.candidates_token_count or 0
-    except Exception:
-        pass
+    prompt_tokens, completion_tokens = _extract_usage_counts(response)
 
     _push_token_event(
         prompt_tokens,
@@ -305,3 +272,89 @@ def generate_with_telemetry(
 
     return response
 
+
+def gateway_generate_with_telemetry(
+    api_key: str,
+    model_name: str,
+    contents: Any,
+    agent_name: str,
+    system_instruction: Optional[str] = None,
+    temperature: float = 0.35,
+    top_p: float = 0.9,
+    max_output_tokens: int = 1024,
+    response_mime_type: Optional[str] = None,
+    timeout: float = 30.0,
+    telemetry_meta: Optional[dict] = None,
+) -> Any:
+    """Gọi `AIGatewayService.generate_content(...)` kèm thu thập telemetry chuẩn `google-genai`."""
+    from services.ai_gateway_service import AIGatewayService
+
+    try:
+        response = AIGatewayService.generate_content(
+            api_key=api_key,
+            model_name=model_name,
+            contents=contents,
+            system_instruction=system_instruction,
+            temperature=temperature,
+            top_p=top_p,
+            max_output_tokens=max_output_tokens,
+            response_mime_type=response_mime_type,
+            timeout=timeout,
+        )
+    except Exception as err:
+        if _is_429_exception(err):
+            push_error_429_event()
+        raise
+
+    finish_reason = extract_finish_reason(response)
+    if telemetry_meta is not None:
+        telemetry_meta["finish_reason"] = finish_reason
+
+    prompt_tokens, completion_tokens = _extract_usage_counts(response)
+    _push_token_event(
+        prompt_tokens,
+        completion_tokens,
+        model_name,
+        agent_name,
+        ttft_ms=None,
+        finish_reason=finish_reason,
+    )
+    return response
+
+
+def gateway_stream_with_telemetry(
+    api_key: str,
+    model_name: str,
+    contents: Any,
+    agent_name: str,
+    system_instruction: Optional[str] = None,
+    temperature: float = 0.35,
+    top_p: float = 0.9,
+    max_output_tokens: int = 1024,
+    response_mime_type: Optional[str] = None,
+    timeout: float = 30.0,
+    telemetry_meta: Optional[dict] = None,
+) -> Generator[str, None, None]:
+    """Gọi `AIGatewayService.generate_content_stream(...)` kèm TTFT & token telemetry từ `chunk.usage_metadata`."""
+    from services.ai_gateway_service import AIGatewayService
+
+    def _open_stream(_payload: Any):
+        return AIGatewayService.generate_content_stream(
+            api_key=api_key,
+            model_name=model_name,
+            contents=_payload,
+            system_instruction=system_instruction,
+            temperature=temperature,
+            top_p=top_p,
+            max_output_tokens=max_output_tokens,
+            response_mime_type=response_mime_type,
+            timeout=timeout,
+        )
+
+    yield from stream_with_telemetry(
+        _open_stream,
+        contents,
+        model_name,
+        agent_name,
+        telemetry_meta=telemetry_meta,
+    )

@@ -2,7 +2,6 @@ from typing import List, Dict, Any, Optional, Union
 import os
 import re
 import json
-import google.generativeai as genai
 from schemas import ProblemClassificationResult
 from agents.problem_title_generator import _heuristic_title_fallback, _CURRICULUM_DATA
 
@@ -77,9 +76,10 @@ def classify_problem(
     history_problems: Optional[List[Union[Dict[str, Any], str]]] = None,
     grade: Optional[int] = None,
     api_key: Optional[str] = None,
+    allow_system_fallback: bool = True,
 ) -> ProblemClassificationResult:
     """
-    Gọi Gemini API DUY NHẤT 1 LẦN để làm cả 2 nhiệm vụ:
+    Gọi Gemini API qua `AIGatewayService` DUY NHẤT 1 LẦN để làm cả 2 nhiệm vụ:
     1. Phân loại bài tập vào NEW_TOPIC, ISOMORPHIC_PRACTICE, hoặc EXACT_DUPLICATE.
     2. Đặt tên tiêu đề chuẩn sư phạm friendly_parent_title: [Lớp X] [Chủ đề] – [Dạng toán].
     """
@@ -92,16 +92,14 @@ def classify_problem(
             reason="Đề bài hiện tại rỗng"
         )
 
-    key = api_key or os.getenv("GEMINI_API_KEY")
+    key = (api_key or "").strip() or (os.getenv("GEMINI_API_KEY", "").strip() if allow_system_fallback else "")
     if not key:
         return _heuristic_classification_fallback(
             current_problem=cleaned_current,
             history_problems=history_problems,
             grade=grade,
-            reason="Không tìm thấy GEMINI_API_KEY"
+            reason="Không có API Key khả dụng"
         )
-
-    genai.configure(api_key=key, transport="rest")
 
     # US 10.3 (Task T10.3.3): Đọc classifier_model và backup_model động từ SystemConfigService
     from agents.gemini_failover import invoke_with_backup, resolve_agent_models
@@ -160,14 +158,18 @@ Chỉ trả về JSON thuần túy theo cấu trúc:
 """
 
     def _call_classifier_model(target_model: str):
-        model = genai.GenerativeModel(
+        from middleware.gemini_telemetry import gateway_generate_with_telemetry
+        response = gateway_generate_with_telemetry(
+            api_key=key,
             model_name=target_model,
+            contents=prompt,
+            agent_name="Classifier",
             system_instruction=PROBLEM_CLASSIFICATION_SYSTEM_INSTRUCTION,
-            generation_config={"temperature": 0.1, "response_mime_type": "application/json"}
+            temperature=0.1,
+            response_mime_type="application/json",
+            timeout=20.0,
         )
-        from middleware.gemini_telemetry import generate_with_telemetry
-        response = generate_with_telemetry(model, prompt, target_model, "Classifier")
-        raw_text = response.text.strip()
+        raw_text = (response.text or "").strip()
 
         if raw_text.startswith("```json"):
             raw_text = raw_text[7:]

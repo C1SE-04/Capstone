@@ -3,40 +3,34 @@
 /**
  * File: components/monitor/MonitorSidebar.tsx
  * Mô tả: Sidebar dành riêng cho Dashboard Phụ huynh (role=MONITOR).
- * - Hiển thị danh sách con đã liên kết, cho phép chuyển đổi xem.
- * - Tích hợp nút "Thêm con" mở LinkStudentModal.
- * - Hỗ trợ huỷ liên kết từng học sinh.
- * - Kết nối API thật: GET /family/students, DELETE /family/students/{id}
+ * - Hiển thị danh sách tài khoản con (khối lớp, trạng thái tạm khóa, API Key).
+ * - Tạo mới / Chỉnh sửa / Cấp lại mật khẩu / Xóa tài khoản con.
+ * - Kết nối API thật: GET/POST /family/students, PUT/DELETE /family/students/{id}
  */
 
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import { useSession, signOut } from "next-auth/react";
 import {
   UserPlus,
   LogOut,
-  ChevronLeft,
   Users,
   Trash2,
   User,
-  Home,
   Edit2,
   Settings,
   Settings2,
   KeyRound,
+  Lock,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import LinkStudentModal from "@/components/LinkStudentModal";
+import { authFetch } from "@/lib/authFetch";
+import StudentAccountModal from "./StudentAccountModal";
 import ResetStudentPasswordModal from "./ResetStudentPasswordModal";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
+import { LinkedStudent, MONITOR_EVENTS } from "./types";
 
-export interface LinkedStudent {
-  student_id: string;
-  email?: string | null;
-  username?: string | null;
-  nickname: string | null;
-  created_at: string;
-}
+export type { LinkedStudent };
 
 interface MonitorSidebarProps {
   selectedStudentId: string | null;
@@ -51,18 +45,15 @@ export default function MonitorSidebar({
   const router = useRouter();
   const [students, setStudents] = useState<LinkedStudent[]>([]);
   const [isLoading, setIsLoading] = useState(true);
-  const [showLinkModal, setShowLinkModal] = useState(false);
+
+  const [isStudentModalOpen, setIsStudentModalOpen] = useState(false);
+  const [editingStudent, setEditingStudent] = useState<LinkedStudent | null>(null);
   const [removingId, setRemovingId] = useState<string | null>(null);
   const [resettingStudent, setResettingStudent] = useState<LinkedStudent | null>(null);
   const [showSettings, setShowSettings] = useState(false);
-  const [unlinkStudent, setUnlinkStudent] = useState<LinkedStudent | null>(null);
-  const [nicknameStudent, setNicknameStudent] = useState<LinkedStudent | null>(null);
-  const [nicknameInput, setNicknameInput] = useState("");
-  const [nicknameError, setNicknameError] = useState<string | null>(null);
-  const [isSavingNickname, setIsSavingNickname] = useState(false);
+  const [deletingStudent, setDeletingStudent] = useState<LinkedStudent | null>(null);
   const settingsRef = useRef<HTMLDivElement>(null);
 
-  // Đóng dropdown khi click bên ngoài
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
       if (
@@ -80,16 +71,16 @@ export default function MonitorSidebar({
     };
   }, [showSettings]);
 
-  // Fetch danh sách con từ API (có cache sessionStorage để tránh waterfall khi chuyển tab/vào trang)
   const cacheKey = `sk_monitor_students_${(session?.user as any)?.id || "default"}`;
 
-  const fetchStudents = async () => {
+  const fetchStudents = useCallback(async () => {
+    if (!session?.access_token) return;
     try {
       const backendUrl =
         process.env.NEXT_PUBLIC_BACKEND_URL || "http://127.0.0.1:8000";
-      const res = await fetch(`${backendUrl}/family/students`, {
+      const res = await authFetch(`${backendUrl}/family/students`, {
         headers: {
-          Authorization: `Bearer ${session?.access_token}`,
+          Authorization: `Bearer ${session.access_token}`,
         },
       });
       if (res.ok) {
@@ -100,9 +91,11 @@ export default function MonitorSidebar({
         } catch {
           // Bỏ qua lỗi sessionStorage
         }
-        // Tự động chọn con đầu tiên nếu chưa chọn hoặc học sinh đang chọn không còn trong danh sách
         if (data.length > 0) {
-          if (!selectedStudentId || !data.some((s) => s.student_id === selectedStudentId)) {
+          const matched = data.find((s) => s.student_id === selectedStudentId);
+          if (matched) {
+            onSelectStudent(matched);
+          } else {
             onSelectStudent(data[0]);
           }
         } else {
@@ -114,7 +107,8 @@ export default function MonitorSidebar({
     } finally {
       setIsLoading(false);
     }
-  };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session?.access_token, cacheKey, selectedStudentId]);
 
   useEffect(() => {
     if (session?.access_token) {
@@ -138,20 +132,31 @@ export default function MonitorSidebar({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session?.access_token]);
 
-  // Mở modal xác nhận huỷ liên kết với 1 học sinh
-  const handleRemoveStudent = (studentId: string) => {
-    const target = students.find((s) => s.student_id === studentId);
-    if (target) setUnlinkStudent(target);
-  };
+  // Lắng nghe sự kiện từ OnboardingChecklistBanner / MonitorPage / ApiKeyManager
+  useEffect(() => {
+    const handleRefresh = () => {
+      fetchStudents();
+    };
+    const handleOpenAdd = () => {
+      setEditingStudent(null);
+      setIsStudentModalOpen(true);
+    };
+    window.addEventListener(MONITOR_EVENTS.REFRESH_STUDENTS, handleRefresh);
+    window.addEventListener(MONITOR_EVENTS.OPEN_ADD_STUDENT, handleOpenAdd);
+    return () => {
+      window.removeEventListener(MONITOR_EVENTS.REFRESH_STUDENTS, handleRefresh);
+      window.removeEventListener(MONITOR_EVENTS.OPEN_ADD_STUDENT, handleOpenAdd);
+    };
+  }, [fetchStudents]);
 
   const handleConfirmRemoveStudent = async () => {
-    if (!unlinkStudent || removingId) return;
-    const studentId = unlinkStudent.student_id;
+    if (!deletingStudent || removingId) return;
+    const studentId = deletingStudent.student_id;
     setRemovingId(studentId);
     try {
       const backendUrl =
         process.env.NEXT_PUBLIC_BACKEND_URL || "http://127.0.0.1:8000";
-      const res = await fetch(`${backendUrl}/family/students/${studentId}`, {
+      const res = await authFetch(`${backendUrl}/family/students/${studentId}`, {
         method: "DELETE",
         headers: {
           Authorization: `Bearer ${session?.access_token}`,
@@ -165,74 +170,25 @@ export default function MonitorSidebar({
         } catch {
           // Bỏ qua
         }
-        // Nếu đang xem con này → chuyển sang con khác hoặc clear
         if (selectedStudentId === studentId) {
-          onSelectStudent(updated[0] ?? null!);
+          onSelectStudent(updated[0] ?? (null as any));
         }
-        setUnlinkStudent(null);
+        setDeletingStudent(null);
+        window.dispatchEvent(new CustomEvent(MONITOR_EVENTS.KEYS_UPDATED));
       }
     } catch (err) {
-      console.error("Lỗi huỷ liên kết:", err);
+      console.error("Lỗi xóa tài khoản con:", err);
     } finally {
       setRemovingId(null);
     }
   };
 
-  const handleEditNickname = (student: LinkedStudent) => {
-    setNicknameStudent(student);
-    setNicknameInput(student.nickname || "");
-    setNicknameError(null);
-  };
-
-  const handleConfirmEditNickname = async () => {
-    if (!nicknameStudent || isSavingNickname) return;
-    const trimmed = nicknameInput.trim();
-    if (trimmed === (nicknameStudent.nickname || "")) {
-      setNicknameStudent(null);
-      return;
-    }
-
-    setIsSavingNickname(true);
-    setNicknameError(null);
-    try {
-      const backendUrl = process.env.NEXT_PUBLIC_BACKEND_URL || "http://127.0.0.1:8000";
-      const res = await fetch(`${backendUrl}/family/students/${nicknameStudent.student_id}`, {
-        method: "PUT",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${session?.access_token}`,
-        },
-        body: JSON.stringify({ nickname: trimmed }),
-      });
-      if (res.ok) {
-        const updatedStudent = await res.json();
-        const nextList = students.map((s) =>
-          s.student_id === nicknameStudent.student_id ? updatedStudent : s
-        );
-        setStudents(nextList);
-        try {
-          sessionStorage.setItem(cacheKey, JSON.stringify(nextList));
-        } catch {
-          // Bỏ qua
-        }
-        if (selectedStudentId === nicknameStudent.student_id) {
-          onSelectStudent(updatedStudent);
-        }
-        setNicknameStudent(null);
-      } else {
-        setNicknameError("Có lỗi xảy ra khi cập nhật biệt danh!");
+  const handleStudentModalSuccess = (savedStudent: LinkedStudent) => {
+    fetchStudents().then(() => {
+      if (savedStudent?.student_id) {
+        onSelectStudent(savedStudent);
       }
-    } catch (err) {
-      console.error("Lỗi cập nhật biệt danh:", err);
-      setNicknameError("Lỗi kết nối tới máy chủ.");
-    } finally {
-      setIsSavingNickname(false);
-    }
-  };
-
-  // Sau khi thêm con thành công → fetch lại danh sách
-  const handleLinkSuccess = (_name: string) => {
-    fetchStudents();
+    });
   };
 
   const getDisplayName = (s: LinkedStudent) =>
@@ -251,14 +207,18 @@ export default function MonitorSidebar({
             onClick={() => router.push("/")}
           >
             <div className="w-10 h-10 rounded-full overflow-hidden flex items-center justify-center hover:opacity-80 transition-opacity bg-[#F7ECE1]">
-              <img src="/logo.png" alt="SocraticKid Logo" className="w-full h-full object-cover" />
+              <img
+                src="/logo.png"
+                alt="SocraticKid Logo"
+                className="w-full h-full object-cover"
+              />
             </div>
             <div>
               <h2 className="text-[#8C4905] font-extrabold italic text-lg tracking-tight leading-none">
                 SocraticKid
               </h2>
               <p className="text-xs text-[#C1762A] font-medium mt-0.5">
-                Bảng điều khiển
+                Bảng điều khiển Phụ huynh
               </p>
             </div>
           </div>
@@ -269,15 +229,14 @@ export default function MonitorSidebar({
           <div className="flex items-center gap-2">
             <Users size={16} className="text-[#C1762A]" />
             <span className="text-sm font-bold text-[#8C4905]">
-              Danh sách con ({students.length})
+              Danh sách con ({students.length}/5)
             </span>
           </div>
         </div>
 
         {/* Danh sách học sinh */}
-        <nav className="flex-1 overflow-y-auto px-3 pb-3 space-y-1">
+        <nav className="flex-1 overflow-y-auto px-3 pb-3 space-y-1.5">
           {isLoading ? (
-            // Skeleton loading
             <div className="space-y-2 px-1 pt-1">
               {[1, 2].map((i) => (
                 <div
@@ -287,26 +246,26 @@ export default function MonitorSidebar({
               ))}
             </div>
           ) : students.length === 0 ? (
-            // Empty state
-            <div className="flex flex-col items-center justify-center py-12 px-4 text-center gap-3">
+            <div className="flex flex-col items-center justify-center py-10 px-4 text-center gap-3">
               <div className="w-14 h-14 bg-[#F7ECE1] rounded-2xl flex items-center justify-center">
                 <User size={28} className="text-[#C1762A]/50" />
               </div>
-              <p className="text-sm text-[#8C4905]/70 font-medium leading-relaxed">
-                Chưa có học sinh nào được liên kết.
+              <p className="text-sm text-[#8C4905]/80 font-medium leading-relaxed">
+                Chưa có tài khoản học sinh nào.
                 <br />
-                Nhấn &quot;Thêm con&quot; để bắt đầu.
+                Nhấn &quot;Tạo tài khoản con&quot; để bắt đầu.
               </p>
             </div>
           ) : (
             students.map((student) => {
-              const isActive = student.student_id === selectedStudentId;
+              const isSelected = student.student_id === selectedStudentId;
+              const isLocked = student.is_active === false;
               return (
                 <div
                   key={student.student_id}
                   className={cn(
-                    "group flex items-center gap-3 px-3 py-3 rounded-xl transition-all duration-200 cursor-pointer",
-                    isActive
+                    "group flex items-center gap-2.5 px-3 py-3 rounded-xl transition-all duration-200 cursor-pointer",
+                    isSelected
                       ? "bg-[#C1762A] text-white shadow-md"
                       : "text-[#8C4905] hover:bg-[#F7AD62]/20"
                   )}
@@ -315,60 +274,93 @@ export default function MonitorSidebar({
                   {/* Avatar */}
                   <div
                     className={cn(
-                      "w-9 h-9 rounded-full flex items-center justify-center font-black text-sm shrink-0",
-                      isActive
+                      "w-9 h-9 rounded-full flex items-center justify-center font-black text-sm shrink-0 relative",
+                      isSelected
                         ? "bg-white/20 text-white"
                         : "bg-[#C1762A] text-white"
                     )}
                   >
                     {getInitial(student)}
+                    {isLocked && (
+                      <span
+                        className="absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded-full bg-red-600 text-white flex items-center justify-center border border-white"
+                        title="Tài khoản đang tạm khóa"
+                      >
+                        <Lock size={9} />
+                      </span>
+                    )}
                   </div>
 
-                  {/* Tên và email */}
+                  {/* Tên, khối lớp, trạng thái khóa */}
                   <div className="flex-1 min-w-0">
-                    <p
-                      className={cn(
-                        "font-bold text-sm truncate",
-                        isActive ? "text-white" : "text-[#8C4905]"
+                    <div className="flex items-center gap-1.5">
+                      <p
+                        className={cn(
+                          "font-bold text-sm truncate",
+                          isSelected ? "text-white" : "text-[#8C4905]"
+                        )}
+                      >
+                        {getDisplayName(student)}
+                      </p>
+                      {isLocked && (
+                        <span
+                          className={cn(
+                            "text-[10px] font-extrabold px-1.5 py-0.5 rounded-md shrink-0",
+                            isSelected
+                              ? "bg-red-500 text-white"
+                              : "bg-red-100 text-red-700"
+                          )}
+                        >
+                          Đang khóa
+                        </span>
                       )}
-                    >
-                      {getDisplayName(student)}
-                    </p>
+                    </div>
                     <p
                       className={cn(
                         "text-xs truncate",
-                        isActive ? "text-white/70" : "text-[#C1762A]"
+                        isSelected ? "text-white/80" : "text-[#C1762A]"
                       )}
                     >
-                      {student.email}
+                      {student.grade ? `Lớp ${student.grade}` : "Chưa rõ lớp"}
+                      {student.username ? ` • @${student.username}` : ""}
                     </p>
                   </div>
 
-                  {/* Nút xoá và sửa — chỉ hiện khi hover */}
-                  <div className="opacity-0 group-hover:opacity-100 transition-all duration-150 flex items-center gap-1 shrink-0">
+                  {/* Nút sửa / cấp lại mật khẩu / xóa */}
+                  <div
+                    className={cn(
+                      "transition-all duration-150 flex items-center gap-0.5 shrink-0",
+                      isSelected
+                        ? "opacity-100"
+                        : "opacity-0 group-hover:opacity-100"
+                    )}
+                  >
                     <button
+                      type="button"
                       onClick={(e) => {
                         e.stopPropagation();
-                        handleEditNickname(student);
+                        setEditingStudent(student);
+                        setIsStudentModalOpen(true);
                       }}
                       className={cn(
-                        "p-1.5 rounded-lg transition-all duration-150",
-                        isActive
+                        "p-1.5 rounded-lg transition-all duration-150 cursor-pointer",
+                        isSelected
                           ? "hover:bg-white/20 text-white"
                           : "hover:bg-[#F1CCA6] text-[#C1762A]"
                       )}
-                      title="Đổi biệt danh"
+                      title="Chỉnh sửa thông tin & khóa tài khoản"
                     >
                       <Edit2 size={14} />
                     </button>
                     <button
+                      type="button"
                       onClick={(e) => {
                         e.stopPropagation();
                         setResettingStudent(student);
                       }}
                       className={cn(
-                        "p-1.5 rounded-lg transition-all duration-150",
-                        isActive
+                        "p-1.5 rounded-lg transition-all duration-150 cursor-pointer",
+                        isSelected
                           ? "hover:bg-white/20 text-white"
                           : "hover:bg-[#F1CCA6] text-[#C1762A]"
                       )}
@@ -377,42 +369,21 @@ export default function MonitorSidebar({
                       <KeyRound size={14} />
                     </button>
                     <button
+                      type="button"
                       onClick={(e) => {
                         e.stopPropagation();
-                        handleRemoveStudent(student.student_id);
+                        setDeletingStudent(student);
                       }}
                       disabled={removingId === student.student_id}
                       className={cn(
-                        "p-1.5 rounded-lg transition-all duration-150",
-                        isActive
+                        "p-1.5 rounded-lg transition-all duration-150 cursor-pointer",
+                        isSelected
                           ? "hover:bg-white/20 text-white"
-                          : "hover:bg-red-100 text-red-400"
+                          : "hover:bg-red-100 text-red-500"
                       )}
-                      title="Huỷ liên kết"
+                      title="Xóa tài khoản con"
                     >
-                      {removingId === student.student_id ? (
-                        <svg
-                          className="animate-spin h-3.5 w-3.5"
-                          viewBox="0 0 24 24"
-                          fill="none"
-                        >
-                          <circle
-                            className="opacity-25"
-                            cx="12"
-                            cy="12"
-                            r="10"
-                            stroke="currentColor"
-                            strokeWidth="4"
-                          />
-                          <path
-                            className="opacity-75"
-                            fill="currentColor"
-                            d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"
-                          />
-                        </svg>
-                      ) : (
-                        <Trash2 size={14} />
-                      )}
+                      <Trash2 size={14} />
                     </button>
                   </div>
                 </div>
@@ -421,15 +392,22 @@ export default function MonitorSidebar({
           )}
         </nav>
 
-        {/* Nút Thêm con */}
+        {/* Nút Tạo tài khoản con */}
         <div className="px-4 pb-3">
           <button
             id="add-student-sidebar-btn"
-            onClick={() => setShowLinkModal(true)}
-            className="w-full flex items-center justify-center gap-2 py-2.5 rounded-xl bg-[#C1762A] text-white font-bold text-sm hover:bg-[#8C4905] shadow-md transition-all transform hover:-translate-y-0.5 cursor-pointer"
+            type="button"
+            disabled={students.length >= 5}
+            onClick={() => {
+              setEditingStudent(null);
+              setIsStudentModalOpen(true);
+            }}
+            className="w-full flex items-center justify-center gap-2 py-2.5 rounded-xl bg-[#C1762A] text-white font-bold text-sm hover:bg-[#8C4905] shadow-md transition-all transform hover:-translate-y-0.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:translate-y-0"
           >
             <UserPlus size={16} />
-            Thêm con
+            <span>
+              {students.length >= 5 ? "Đã đủ tối đa 5 con" : "Tạo tài khoản con"}
+            </span>
           </button>
         </div>
 
@@ -447,7 +425,7 @@ export default function MonitorSidebar({
               className="w-full flex items-center gap-3 px-3 py-2 text-sm text-[#8C4905] hover:bg-[#F7ECE1] rounded-lg transition-colors font-medium cursor-pointer"
             >
               <Settings2 size={16} />
-              Cài đặt
+              Cài đặt & Chìa khóa AI
             </button>
             <button
               onClick={() => signOut({ callbackUrl: "/" })}
@@ -477,7 +455,7 @@ export default function MonitorSidebar({
               <p className="text-sm font-bold text-[#8C4905] truncate">
                 {session?.user?.name || "Phụ huynh"}
               </p>
-              <p className="text-xs text-[#C1762A]">Người giám sát</p>
+              <p className="text-xs text-[#C1762A]">Phụ huynh</p>
             </div>
           </div>
           <button
@@ -490,63 +468,37 @@ export default function MonitorSidebar({
         </div>
       </aside>
 
-      {/* Modal thêm con */}
-      <LinkStudentModal
-        isOpen={showLinkModal}
-        onClose={() => setShowLinkModal(false)}
-        onSuccess={handleLinkSuccess}
+      {/* Modal Tạo & Chỉnh Sửa Tài Khoản Con */}
+      <StudentAccountModal
+        isOpen={isStudentModalOpen}
+        onClose={() => {
+          setIsStudentModalOpen(false);
+          setEditingStudent(null);
+        }}
+        student={editingStudent}
+        onSuccess={handleStudentModalSuccess}
       />
 
-      {/* Modal cấp lại mật khẩu cho con (US 11.1 - Task #372 / AC-PW-06) */}
+      {/* Modal cấp lại mật khẩu cho con */}
       <ResetStudentPasswordModal
         isOpen={!!resettingStudent}
         onClose={() => setResettingStudent(null)}
         student={resettingStudent}
       />
 
-      {/* Modal xác nhận huỷ liên kết học sinh */}
+      {/* Modal xác nhận xóa tài khoản con */}
       <ConfirmDialog
-        isOpen={Boolean(unlinkStudent)}
-        onClose={() => setUnlinkStudent(null)}
+        isOpen={Boolean(deletingStudent)}
+        onClose={() => setDeletingStudent(null)}
         onConfirm={handleConfirmRemoveStudent}
-        title="Huỷ liên kết học sinh?"
-        description="Bạn có chắc muốn huỷ liên kết với học sinh này? Dữ liệu học tập của con vẫn được giữ nguyên."
-        previewLabel="Học sinh:"
-        previewText={unlinkStudent ? getDisplayName(unlinkStudent) : undefined}
-        confirmLabel="Xác nhận huỷ liên kết"
-        loadingLabel="Đang huỷ liên kết..."
+        title="Xóa tài khoản học tập của con?"
+        description="Hành động này sẽ xóa vĩnh viễn tài khoản và toàn bộ lịch sử học tập của con. Nếu chỉ muốn tạm dừng, hãy chọn Sửa và bật công tắc Tạm khóa."
+        previewLabel="Tài khoản học sinh:"
+        previewText={deletingStudent ? getDisplayName(deletingStudent) : undefined}
+        confirmLabel="Xác nhận xóa"
+        loadingLabel="Đang xóa..."
         isLoading={Boolean(removingId)}
         variant="danger"
-      />
-
-      {/* Modal đổi biệt danh học sinh */}
-      <ConfirmDialog
-        isOpen={Boolean(nicknameStudent)}
-        onClose={() => {
-          setNicknameStudent(null);
-          setNicknameError(null);
-        }}
-        onConfirm={handleConfirmEditNickname}
-        title="Đổi biệt danh học sinh"
-        description={
-          nicknameStudent
-            ? `Nhập biệt danh mới cho tài khoản ${nicknameStudent.username || nicknameStudent.email || "học sinh"}:`
-            : undefined
-        }
-        showInput
-        inputLabel="Biệt danh mới"
-        inputValue={nicknameInput}
-        inputPlaceholder="Ví dụ: Bé Bông, Con trai..."
-        onInputChange={(val) => {
-          setNicknameInput(val);
-          if (nicknameError) setNicknameError(null);
-        }}
-        inputError={nicknameError}
-        confirmLabel="Lưu biệt danh"
-        loadingLabel="Đang lưu..."
-        isLoading={isSavingNickname}
-        variant="warning"
-        icon={<Edit2 size={18} />}
       />
     </>
   );

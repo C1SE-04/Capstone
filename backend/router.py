@@ -11,22 +11,23 @@ import re
 import json
 import itertools
 import threading
-import google.generativeai as genai
 from agents.reviewer import LocalReviewerAgent
 from agents.agent_prompts import _get_grade_context
 import io
-from typing import Optional
+from typing import Callable, Optional
 import httpx
 from PIL import Image
 
 # US 10.2 (T10.2.2): Import telemetry wrappers để thu thập token và TTFT
 from middleware.gemini_telemetry import (
-    stream_with_telemetry,
-    generate_with_telemetry,
+    gateway_stream_with_telemetry,
+    gateway_generate_with_telemetry,
     _is_429_exception,
     extract_finish_reason,
 )
 from middleware.telemetry_middleware import push_failover_event
+from services.ai_gateway_service import is_auth_error, is_quota_error, sanitize_error_message
+from services.ai_key_resolver import ByokResolutionError
 
 # Tên model fallback mặc định khi DB SystemSettings và GEMINI_CHAT_MODEL đều không chỉ định.
 # Theo cấu hình đồng bộ: Chat Socratic chính dùng gemini-3.5-flash-lite, còn gemini-3.8-flash
@@ -672,13 +673,13 @@ def agent_router(
     attachment_url: Optional[str] = None,
     meta: Optional[dict] = None,
     session_image_urls: Optional[list[str]] = None,
+    resolved_api_key: Optional[str] = None,
+    failover_callback: Optional[Callable[[Exception, str], Optional[str]]] = None,
 ):
-    api_key = os.environ.get("GEMINI_API_KEY")
+    api_key = (resolved_api_key or "").strip() or (os.environ.get("GEMINI_API_KEY") or "").strip()
     if not api_key:
         yield "Lỗi: Chưa cấu hình GEMINI_API_KEY"
         return
-        
-    genai.configure(api_key=api_key, transport="rest")
 
     # US 10.3 (Task T10.3.3): Đọc cấu hình động từ SystemConfigService (Redis Cache -> Neon DB)
     sys_config: Optional[dict] = None
@@ -718,18 +719,6 @@ def agent_router(
     # US 10.4: Chuẩn hóa tên Agent trước khi gắn vào system_instruction
     clean_target_agent = target_agent.replace("_AGENT", "").strip().upper()
     resolved_system_instruction = TEACHER_SYSTEM_INSTRUCTION.replace("{target_agent}", clean_target_agent)
-
-    def _build_gemini_model(model_name_str: str):
-        return genai.GenerativeModel(
-            model_name=model_name_str,
-            system_instruction=resolved_system_instruction,
-            generation_config=genai.GenerationConfig(
-                temperature=active_temperature,
-                top_p=active_top_p,
-                max_output_tokens=active_max_tokens,
-            )
-        )
-    model = _build_gemini_model(active_model)
     current_agent_label = "Chat"
 
     grade_context = _get_grade_context(grade_level)
@@ -845,41 +834,90 @@ HƯỚNG DẪN XỬ LÝ ĐA ẢNH:
             call_payload = [*loaded_images, prompt] if loaded_images else prompt
 
         def _generate_with_failover(payload, tel_meta: dict):
-            nonlocal active_model, current_agent_label, model
+            nonlocal active_model, current_agent_label, api_key
             import time as _t
+
+            def _invoke_once(mdl_name: str, agent_lbl: str):
+                return gateway_generate_with_telemetry(
+                    api_key=api_key,
+                    model_name=mdl_name,
+                    contents=payload,
+                    agent_name=agent_lbl,
+                    system_instruction=resolved_system_instruction,
+                    temperature=active_temperature,
+                    top_p=active_top_p,
+                    max_output_tokens=active_max_tokens,
+                    timeout=30.0,
+                    telemetry_meta=tel_meta,
+                )
+
             last_err = None
-            for retry_idx in range(2):
-                try:
-                    return generate_with_telemetry(
-                        model, payload, active_model, current_agent_label, telemetry_meta=tel_meta
-                    )
-                except Exception as primary_err:
-                    last_err = primary_err
-                    if retry_idx < 1 and _is_transient_gemini_error(primary_err):
-                        err_low = str(primary_err).lower()
-                        delay = 4.5 if ("429" in err_low or "503" in err_low) else 1.5
-                        _t.sleep(delay)
-                        continue
-                    break
+            key_switches = 0
+            max_key_switches = 8
+            while True:
+                last_err = None
+                for retry_idx in range(2):
+                    try:
+                        return _invoke_once(active_model, current_agent_label)
+                    except ByokResolutionError:
+                        raise
+                    except Exception as primary_err:
+                        last_err = primary_err
+                        if is_auth_error(primary_err):
+                            if failover_callback is not None:
+                                failover_callback(primary_err, api_key)
+                            raise primary_err
+                        if is_quota_error(primary_err) and failover_callback is not None and key_switches < max_key_switches:
+                            new_key = failover_callback(primary_err, api_key)
+                            if new_key:
+                                api_key = new_key
+                                key_switches += 1
+                                last_err = None
+                                break
+                        if retry_idx < 1 and _is_transient_gemini_error(primary_err):
+                            err_low = str(primary_err).lower()
+                            delay = 4.5 if ("429" in err_low or "503" in err_low) else 1.5
+                            _t.sleep(delay)
+                            continue
+                        break
+                if last_err is None:
+                    # Đã đổi key thành công -> thử lại từ đầu với key mới
+                    continue
+                break
+
             for fb_model in fallback_chain:
                 if not fb_model or fb_model == active_model:
                     continue
-                for fb_try in range(3):
+                push_done = False
+                fb_try = 0
+                while fb_try < 3:
                     try:
-                        if fb_try == 0:
+                        if not push_done:
                             push_failover_event(is_429=_is_429_exception(last_err))
                             active_model = fb_model
                             current_agent_label = "Fallback"
-                            model = _build_gemini_model(active_model)
                             if meta is not None:
                                 meta["model_used"] = active_model
-                        return generate_with_telemetry(
-                            model, payload, active_model, "Fallback", telemetry_meta=tel_meta
-                        )
+                            push_done = True
+                        return _invoke_once(active_model, "Fallback")
+                    except ByokResolutionError:
+                        raise
                     except Exception as fb_err:
                         last_err = fb_err
+                        if is_auth_error(fb_err):
+                            if failover_callback is not None:
+                                failover_callback(fb_err, api_key)
+                            raise fb_err
+                        if is_quota_error(fb_err) and failover_callback is not None and key_switches < max_key_switches:
+                            new_key = failover_callback(fb_err, api_key)
+                            if new_key:
+                                api_key = new_key
+                                key_switches += 1
+                                fb_try = 0
+                                continue
                         if fb_try < 2 and _is_transient_gemini_error(fb_err):
                             _t.sleep(4.0 * (fb_try + 1))
+                            fb_try += 1
                             continue
                         break
             raise last_err
@@ -921,8 +959,10 @@ HƯỚNG DẪN XỬ LÝ ĐA ẢNH:
                                 generated_text = _merge_continuation_text(generated_text, cont_text)
                                 if meta is not None:
                                     meta["continued_on_max_tokens"] = True
+                        except ByokResolutionError:
+                            raise
                         except Exception as cont_err:
-                            print(f"[AI Runtime] ⚠️ Lỗi khi nối tiếp non-stream: {cont_err}")
+                            print(f"[AI Runtime] ⚠️ Lỗi khi nối tiếp non-stream: {sanitize_error_message(str(cont_err))}")
 
                 # US 10.4 & US 8.1: Bóc tách thẻ ẩn AUDIT_AGENT, SAFETY_CONFIRM và PROBE_PENDING
                 clean_for_review, suggested_agent = extract_audit_tag(generated_text)
@@ -996,8 +1036,10 @@ HƯỚNG DẪN XỬ LÝ ĐA ẢNH:
                 is_comprehension_detected = attempt_has_comprehension
                 break
 
+            except ByokResolutionError:
+                raise
             except Exception as e:
-                yield f" [Loi AI: {str(e)}]"
+                yield f" [Loi AI: {sanitize_error_message(str(e))}]"
                 return
 
         if final_text:
@@ -1053,12 +1095,21 @@ HƯỚNG DẪN XỬ LÝ ĐA ẢNH:
             # T10.2.2 + T10.4.2: Stream qua telemetry, tự động failover qua fallback_chain khi lỗi trước chunk đầu,
             # đồng thời lọc thẻ ẩn/comprehension an toàn qua ranh giới chunk bằng sanitize_stream_chunks.
             def _stream_with_failover_and_record(payload, tel_meta: dict, allow_nonempty_failover: bool = False):
-                nonlocal full_text_buffer, active_model, current_agent_label, model
+                nonlocal full_text_buffer, active_model, current_agent_label, api_key
 
-                def _emit(mdl, mdl_name: str, agent_lbl: str):
+                def _emit(mdl_name: str, agent_lbl: str):
                     nonlocal full_text_buffer
-                    for chunk_text in stream_with_telemetry(
-                        mdl, payload, mdl_name, agent_lbl, telemetry_meta=tel_meta
+                    for chunk_text in gateway_stream_with_telemetry(
+                        api_key=api_key,
+                        model_name=mdl_name,
+                        contents=payload,
+                        agent_name=agent_lbl,
+                        system_instruction=resolved_system_instruction,
+                        temperature=active_temperature,
+                        top_p=active_top_p,
+                        max_output_tokens=active_max_tokens,
+                        timeout=30.0,
+                        telemetry_meta=tel_meta,
                     ):
                         full_text_buffer += chunk_text
                         yield chunk_text
@@ -1066,46 +1117,111 @@ HƯỚNG DẪN XỬ LÝ ĐA ẢNH:
                 before_len = len(full_text_buffer)
                 import time as _t
                 last_err = None
-                for retry_idx in range(2):
-                    try:
-                        yield from _emit(model, active_model, current_agent_label)
-                        return
-                    except Exception as primary_err:
-                        last_err = primary_err
-                        if len(full_text_buffer) == before_len and retry_idx < 1 and _is_transient_gemini_error(primary_err):
-                            # Nếu lỗi 400 streaming, thử fallback gọi non-stream generate_with_telemetry
-                            if "streaming response" in str(primary_err).lower():
-                                try:
-                                    ns_resp = generate_with_telemetry(
-                                        model, payload, active_model, current_agent_label, telemetry_meta=tel_meta
-                                    )
-                                    ns_txt = getattr(ns_resp, "text", None) or ""
-                                    if ns_txt:
-                                        full_text_buffer += ns_txt
-                                        yield ns_txt
-                                        return
-                                except Exception:
-                                    pass
-                            delay = 4.0 if "429" in str(primary_err).lower() else 1.5 * (retry_idx + 1)
-                            _t.sleep(delay)
-                            continue
-                        break
+                key_switches = 0
+                max_key_switches = 8
+                while True:
+                    last_err = None
+                    for retry_idx in range(2):
+                        try:
+                            yield from _emit(active_model, current_agent_label)
+                            return
+                        except ByokResolutionError:
+                            raise
+                        except Exception as primary_err:
+                            last_err = primary_err
+                            if is_auth_error(primary_err):
+                                if failover_callback is not None:
+                                    failover_callback(primary_err, api_key)
+                                raise primary_err
+                            if (
+                                len(full_text_buffer) == before_len
+                                and is_quota_error(primary_err)
+                                and failover_callback is not None
+                                and key_switches < max_key_switches
+                            ):
+                                new_key = failover_callback(primary_err, api_key)
+                                if new_key:
+                                    api_key = new_key
+                                    key_switches += 1
+                                    last_err = None
+                                    break
+                            if len(full_text_buffer) == before_len and retry_idx < 1 and _is_transient_gemini_error(primary_err):
+                                # Nếu lỗi 400 streaming, thử fallback gọi non-stream gateway_generate_with_telemetry
+                                if "streaming response" in str(primary_err).lower():
+                                    try:
+                                        ns_resp = gateway_generate_with_telemetry(
+                                            api_key=api_key,
+                                            model_name=active_model,
+                                            contents=payload,
+                                            agent_name=current_agent_label,
+                                            system_instruction=resolved_system_instruction,
+                                            temperature=active_temperature,
+                                            top_p=active_top_p,
+                                            max_output_tokens=active_max_tokens,
+                                            timeout=30.0,
+                                            telemetry_meta=tel_meta,
+                                        )
+                                        ns_txt = getattr(ns_resp, "text", None) or ""
+                                        if ns_txt:
+                                            full_text_buffer += ns_txt
+                                            yield ns_txt
+                                            return
+                                    except Exception:
+                                        pass
+                                delay = 4.0 if "429" in str(primary_err).lower() else 1.5 * (retry_idx + 1)
+                                _t.sleep(delay)
+                                continue
+                            break
+                    if last_err is None:
+                        continue
+                    break
 
                 if len(full_text_buffer) == before_len or allow_nonempty_failover:
                     for fb_model in fallback_chain:
                         if not fb_model or fb_model == active_model:
                             continue
-                        try:
-                            push_failover_event(is_429=_is_429_exception(last_err))
-                            active_model = fb_model
-                            current_agent_label = "Fallback"
-                            model = _build_gemini_model(active_model)
-                            if meta is not None:
-                                meta["model_used"] = active_model
-                            yield from _emit(model, active_model, "Fallback")
-                            return
-                        except Exception as fb_err:
-                            last_err = fb_err
+                        push_done = False
+                        fb_try = 0
+                        while fb_try < 2:
+                            try:
+                                if not push_done:
+                                    push_failover_event(is_429=_is_429_exception(last_err))
+                                    active_model = fb_model
+                                    current_agent_label = "Fallback"
+                                    if meta is not None:
+                                        meta["model_used"] = active_model
+                                    push_done = True
+                                yield from _emit(active_model, "Fallback")
+                                return
+                            except ByokResolutionError:
+                                raise
+                            except Exception as fb_err:
+                                last_err = fb_err
+                                if is_auth_error(fb_err):
+                                    if failover_callback is not None:
+                                        failover_callback(fb_err, api_key)
+                                    raise fb_err
+                                if (
+                                    (len(full_text_buffer) == before_len or allow_nonempty_failover)
+                                    and is_quota_error(fb_err)
+                                    and failover_callback is not None
+                                    and key_switches < max_key_switches
+                                ):
+                                    new_key = failover_callback(fb_err, api_key)
+                                    if new_key:
+                                        api_key = new_key
+                                        key_switches += 1
+                                        fb_try = 0
+                                        continue
+                                if (
+                                    (len(full_text_buffer) == before_len or allow_nonempty_failover)
+                                    and fb_try < 1
+                                    and _is_transient_gemini_error(fb_err)
+                                ):
+                                    _t.sleep(4.0 if "429" in str(fb_err).lower() else 1.5 * (fb_try + 1))
+                                    fb_try += 1
+                                    continue
+                                break
                 raise last_err
 
             emitted_clean = ""
@@ -1118,21 +1234,47 @@ HƯỚNG DẪN XỬ LÝ ĐA ẢNH:
 
             # Nếu stream trả về quá ngắn/cụt bất thường (ví dụ chỉ 1 chữ 'Thầy'), thử nối non-stream 1 lần
             if len(emitted_clean.strip()) < 25 and not emitted_clean.strip().endswith((".", "!", "?")):
-                try:
-                    cont_prompt_short = (
-                        f"{prompt}\n\n[PHẦN ĐÃ VIẾT DỞ]:\n{emitted_clean}\n\n"
-                        "[YÊU CẦU]: Hãy viết tiếp ngay phần câu trả lời hoàn chỉnh cho học sinh (không lặp lại chữ đã viết)."
-                    )
-                    cont_resp_short = generate_with_telemetry(
-                        model, cont_prompt_short, active_model, current_agent_label, telemetry_meta={}
-                    )
-                    cont_txt_short = getattr(cont_resp_short, "text", "") or ""
-                    cont_txt_short = AUDIT_REGEX.sub("", SAFETY_CONFIRM_REGEX.sub("", cont_txt_short)).replace("[COMPREHENSION_CHECK]", "").strip()
-                    if cont_txt_short:
-                        full_text_buffer += " " + cont_txt_short
-                        yield " " + cont_txt_short
-                except Exception as short_err:
-                    print(f"[AI Runtime] ⚠️ Fallback stream ngắn thất bại: {short_err}")
+                cont_prompt_short = (
+                    f"{prompt}\n\n[PHẦN ĐÃ VIẾT DỞ]:\n{emitted_clean}\n\n"
+                    "[YÊU CẦU]: Hãy viết tiếp ngay phần câu trả lời hoàn chỉnh cho học sinh (không lặp lại chữ đã viết)."
+                )
+                short_switches = 0
+                short_max_switches = 8
+                while True:
+                    try:
+                        cont_resp_short = gateway_generate_with_telemetry(
+                            api_key=api_key,
+                            model_name=active_model,
+                            contents=cont_prompt_short,
+                            agent_name=current_agent_label,
+                            system_instruction=resolved_system_instruction,
+                            temperature=active_temperature,
+                            top_p=active_top_p,
+                            max_output_tokens=active_max_tokens,
+                            timeout=30.0,
+                            telemetry_meta={},
+                        )
+                        cont_txt_short = getattr(cont_resp_short, "text", "") or ""
+                        cont_txt_short = AUDIT_REGEX.sub("", SAFETY_CONFIRM_REGEX.sub("", cont_txt_short)).replace("[COMPREHENSION_CHECK]", "").strip()
+                        if cont_txt_short:
+                            full_text_buffer += " " + cont_txt_short
+                            yield " " + cont_txt_short
+                        break
+                    except ByokResolutionError:
+                        raise
+                    except Exception as short_err:
+                        if is_auth_error(short_err):
+                            if failover_callback is not None:
+                                failover_callback(short_err, api_key)
+                            raise short_err
+                        if is_quota_error(short_err) and failover_callback is not None and short_switches < short_max_switches:
+                            new_key = failover_callback(short_err, api_key)
+                            if new_key:
+                                api_key = new_key
+                                short_switches += 1
+                                continue
+                        print(f"[AI Runtime] ⚠️ Fallback stream ngắn thất bại: {sanitize_error_message(str(short_err))}")
+                        break
 
             is_stream_max_tokens = (stream_tel_meta.get("finish_reason") == 2)
             if is_stream_max_tokens or _needs_max_tokens_continuation(full_text_buffer, check_incomplete_sentence=False):
@@ -1151,8 +1293,8 @@ HƯỚNG DẪN XỬ LÝ ĐA ẢNH:
                     )
                     cont_payload = [*loaded_images, cont_prompt] if loaded_images else cont_prompt
                     cont_tel_meta: dict = {}
+                    cont_had_chunk = False
                     try:
-                        cont_had_chunk = False
                         for cont_safe_chunk in sanitize_stream_chunks(
                             _stream_with_failover_and_record(cont_payload, cont_tel_meta)
                         ):
@@ -1161,8 +1303,10 @@ HƯỚNG DẪN XỬ LÝ ĐA ẢNH:
                                 yield cont_safe_chunk
                         if cont_had_chunk and meta is not None:
                             meta["continued_on_max_tokens"] = True
+                    except ByokResolutionError:
+                        raise
                     except Exception as cont_err:
-                        print(f"[AI Runtime] ⚠️ Lỗi khi nối tiếp stream: {cont_err}")
+                        print(f"[AI Runtime] ⚠️ Lỗi khi nối tiếp stream: {sanitize_error_message(str(cont_err))}")
 
             # US 10.4 & US 8.1: Trích xuất thẻ ẩn từ buffer sau khi stream xong
             stream_clean_text, stream_suggested_agent = extract_audit_tag(full_text_buffer)
@@ -1184,8 +1328,10 @@ HƯỚNG DẪN XỬ LÝ ĐA ẢNH:
                 cleaned, full_text_buffer, clean_target_agent
             )
 
+        except ByokResolutionError:
+            raise
         except Exception as e:
-            yield f" [Loi AI: {str(e)}]"
+            yield f" [Loi AI: {sanitize_error_message(str(e))}]"
             return
 
         if meta is not None:

@@ -129,12 +129,17 @@ def _verify_access_to_student(current_user: dict, student_id: str, db: Session):
             )
             .first()
         )
-        if not link:
-            raise HTTPException(
-                status_code=403,
-                detail="Bạn không có quyền xem dữ liệu của học sinh này.",
-            )
-        return
+        if link:
+            return
+
+        student = db.query(models.User).filter(models.User.id == student_id).first()
+        if student is not None and uid is not None and getattr(student, "owner_parent_id", None) == uid:
+            return
+
+        raise HTTPException(
+            status_code=403,
+            detail="Bạn không có quyền xem dữ liệu của học sinh này.",
+        )
 
     raise HTTPException(status_code=403, detail="Role không được phép truy cập API này.")
 
@@ -978,13 +983,8 @@ def get_child_problems(
     if current_user.get("role") not in ("MONITOR", "PARENT"):
         raise HTTPException(status_code=403, detail="Chỉ phụ huynh mới có thể xem dữ liệu này.")
 
-    # Xác minh liên kết phụ huynh – học sinh
-    link = db.query(models.ParentStudentLink).filter(
-        models.ParentStudentLink.parent_id == current_user["id"],
-        models.ParentStudentLink.student_id == student_id,
-    ).first()
-    if not link:
-        raise HTTPException(status_code=403, detail="Bạn không có quyền xem dữ liệu của học sinh này.")
+    # Xác minh liên kết hoặc quyền sở hữu phụ huynh – học sinh
+    _verify_access_to_student(current_user, student_id, db)
 
     # --- Query cơ bản (US 9.2: Ghi nhận cả bài giải lại lặp đề) ---
     base_query = (

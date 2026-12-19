@@ -1,7 +1,7 @@
 """
 US 10.3 - Router Quản Trị Cài Đặt Hệ Thống (Admin Settings Hub) (T10.3.2)
 =========================================================================
-Cung cấp 8 Endpoints API chính thức thay thế toàn bộ mock router cũ:
+Cung cấp 10 Endpoints API chính thức:
   1. GET   /admin/settings                : Đọc cấu hình đầy đủ (Redis cache -> DB, API Key readonly)
   2. PUT   /admin/settings                : Cập nhật cấu hình có xác thực ADMIN & Hot-Reloading tức thì
   3. GET   /admin/settings/models         : Đồng bộ danh sách model khả dụng từ Google Gemini API
@@ -10,28 +10,41 @@ Cung cấp 8 Endpoints API chính thức thay thế toàn bộ mock router cũ:
   6. POST  /admin/settings/test-playground: Sa bàn Mini Playground thử nghiệm prompt Socratic toán học
   7. GET   /admin/settings/audits         : Lấy danh sách lịch sử thay đổi cấu hình (Audit Trail)
   8. POST  /admin/settings/rollback/{id}  : Hoàn tác cấu hình 1-Click từ lịch sử (Rollback - AC-SET-07)
+  9. GET   /admin/settings/api-key-guide  : Đọc cấu hình Video / YouTube & hướng dẫn lấy Google API Key
+ 10. PUT   /admin/settings/api-key-guide  : Cập nhật cấu hình hướng dẫn API Key & dọn video Cloudinary cũ
 """
 
 import os
 import time
 import socket
+import logging
 from datetime import datetime, timezone
 from typing import List, Dict, Any, Optional
 
+import cloudinary
+import cloudinary.uploader
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 from sqlalchemy import text
 
 from database import get_db
+from models import SystemSettings
 import schemas
 import dependencies
+from services.ai_gateway_service import AIGatewayService
 from services.system_config_service import (
+    API_KEY_GUIDE_CACHE_KEY,
+    DEFAULT_API_KEY_GUIDE_STEPS,
+    DEFAULT_SYSTEM_SETTINGS,
     get_system_settings,
     update_system_settings,
     rollback_system_settings,
     get_setting_audits,
+    invalidate_system_settings_cache,
     _get_sync_redis,
 )
+
+logger = logging.getLogger(__name__)
 
 # Khởi tạo router chính thức với prefix /admin/settings
 router = APIRouter(
@@ -159,43 +172,58 @@ def list_available_models():
         return [schemas.AdminModelOption(**m) for m in _OFFICIAL_CURATED_MODELS]
 
     try:
-        import google.generativeai as genai
-        genai.configure(api_key=api_key, transport="rest")
+        raw_models = AIGatewayService.list_models(api_key=api_key)
 
         models_list = []
-        # Lấy danh sách model từ Google API
-        for m in genai.list_models():
-            if "generateContent" in getattr(m, "supported_generation_methods", []):
-                raw_name = m.name.replace("models/", "")
-                # Chỉ lọc các model Gemini
-                if "gemini" in raw_name.lower():
-                    disp = getattr(m, "display_name", raw_name) or raw_name
-                    desc = getattr(m, "description", "") or "Google Gemini Model"
+        # Lấy danh sách model từ Google API (google-genai Model dùng supported_actions)
+        for m in raw_models:
+            actions = (
+                m.get("supported_actions")
+                if isinstance(m, dict)
+                else getattr(m, "supported_actions", None)
+            )
+            if actions is not None and "generateContent" not in actions:
+                continue
 
-                    # Phân loại tốc độ sơ bộ
-                    speed = "Nhanh (~0.3s)"
-                    if "lite" in raw_name.lower():
-                        speed = "Tức thì (~0.15s)"
-                    elif "pro" in raw_name.lower():
-                        speed = "Tư duy cao (~1.2s)"
+            name_val = m.get("name", "") if isinstance(m, dict) else (getattr(m, "name", "") or "")
+            raw_name = str(name_val).replace("models/", "")
+            # Chỉ lọc các model Gemini
+            if "gemini" in raw_name.lower():
+                disp = (
+                    m.get("display_name")
+                    if isinstance(m, dict)
+                    else getattr(m, "display_name", None)
+                ) or raw_name
+                desc = (
+                    m.get("description")
+                    if isinstance(m, dict)
+                    else getattr(m, "description", None)
+                ) or "Google Gemini Model"
 
-                    # Gợi ý phân hệ phù hợp
-                    recommended = "Hội thoại đa năng"
-                    if "3.8" in raw_name or "2.5" in raw_name:
-                        recommended = "Khuyên dùng Chat Socratic chính"
-                    elif "lite" in raw_name:
-                        recommended = "Khuyên dùng Phân loại SGK & Sub-Agent"
-                    elif "pro" in raw_name:
-                        recommended = "Khuyên dùng Báo cáo Phụ huynh (ngữ cảnh 2M)"
+                # Phân loại tốc độ sơ bộ
+                speed = "Nhanh (~0.3s)"
+                if "lite" in raw_name.lower():
+                    speed = "Tức thì (~0.15s)"
+                elif "pro" in raw_name.lower():
+                    speed = "Tư duy cao (~1.2s)"
 
-                    models_list.append(schemas.AdminModelOption(
-                        id=raw_name,
-                        name=raw_name,
-                        display_name=disp,
-                        description=desc,
-                        speed=speed,
-                        recommended_for=recommended,
-                    ))
+                # Gợi ý phân hệ phù hợp
+                recommended = "Hội thoại đa năng"
+                if "3.8" in raw_name or "2.5" in raw_name:
+                    recommended = "Khuyên dùng Chat Socratic chính"
+                elif "lite" in raw_name:
+                    recommended = "Khuyên dùng Phân loại SGK & Sub-Agent"
+                elif "pro" in raw_name:
+                    recommended = "Khuyên dùng Báo cáo Phụ huynh (ngữ cảnh 2M)"
+
+                models_list.append(schemas.AdminModelOption(
+                    id=raw_name,
+                    name=raw_name,
+                    display_name=disp,
+                    description=desc,
+                    speed=speed,
+                    recommended_for=recommended,
+                ))
 
         if models_list:
             # Sắp xếp để các model ưu tiên hiển thị lên trước
@@ -227,23 +255,28 @@ def test_gemini_api_key():
     start_time = time.perf_counter()
 
     try:
-        import google.generativeai as genai
-        genai.configure(api_key=api_key, transport="rest")
-
-        # Gửi test ping siêu nhẹ: sinh 1 từ duy nhất với model tốc độ cao
-        model = genai.GenerativeModel("gemini-3.5-flash-lite")
-        from middleware.gemini_telemetry import generate_with_telemetry
-        _ = generate_with_telemetry(
-            model, "Ping", "gemini-3.5-flash-lite", "Fallback", generation_config={"max_output_tokens": 2}
-        )
-
+        try:
+            preferred_model = (get_system_settings().get("primary_model") or "").strip() or "gemini-3.5-flash-lite"
+        except Exception:
+            preferred_model = "gemini-3.5-flash-lite"
+        ok, err_code, err_msg = AIGatewayService.verify_api_key(api_key=api_key, model_name=preferred_model)
         latency_ms = max(int((time.perf_counter() - start_time) * 1000), 1)
 
+        if ok:
+            return schemas.AdminTestKeyResponse(
+                success=True,
+                status="SUCCESS",
+                latency_ms=latency_ms,
+                message=f"Kết nối thành công! Độ trễ: {latency_ms}ms - Sẵn sàng phục vụ",
+                key_masked=masked_key,
+            )
+
+        reason = err_msg or err_code or "Không thể xác thực API Key"
         return schemas.AdminTestKeyResponse(
-            success=True,
-            status="SUCCESS",
+            success=False,
+            status="FAILED",
             latency_ms=latency_ms,
-            message=f"Kết nối thành công! Độ trễ: {latency_ms}ms - Sẵn sàng phục vụ",
+            message=f"Kết nối thất bại ({reason})",
             key_masked=masked_key,
         )
 
@@ -322,16 +355,46 @@ def get_system_health(db: Session = Depends(get_db)):
     api_key = os.getenv("GEMINI_API_KEY", "").strip()
     if api_key:
         try:
-            import google.generativeai as genai
-            genai.configure(api_key=api_key, transport="rest")
-            # Thử nhẹ list model limit
-            genai.get_model("models/gemini-3.5-flash-lite")
-            latency_ai = max(int((time.perf_counter() - t0) * 1000), 1)
-            services["gemini_api"] = schemas.AdminHealthServiceDetail(
-                status="ONLINE",
-                latency_ms=latency_ai,
-                detail="Google Gemini API Gateway sẵn sàng phục vụ",
+            try:
+                current_settings = get_system_settings(db=db)
+                health_model = current_settings.get("primary_model") or "gemini-3.5-flash-lite"
+            except Exception:
+                health_model = "gemini-3.5-flash-lite"
+
+            health_info = AIGatewayService.check_model_health(
+                api_key=api_key,
+                model_name=health_model,
             )
+            measured_latency = max(int((time.perf_counter() - t0) * 1000), 1)
+            if isinstance(health_info, dict):
+                latency_ai = int(health_info.get("latency_ms") or measured_latency)
+                is_healthy = bool(
+                    health_info.get("ok")
+                    or health_info.get("healthy")
+                    or str(health_info.get("status", "")).upper() in ("ONLINE", "OK", "HEALTHY")
+                )
+                detail_msg = (
+                    health_info.get("detail")
+                    or health_info.get("message")
+                    or health_info.get("error")
+                )
+            else:
+                latency_ai = measured_latency
+                is_healthy = bool(health_info)
+                detail_msg = None
+
+            if is_healthy:
+                services["gemini_api"] = schemas.AdminHealthServiceDetail(
+                    status="ONLINE",
+                    latency_ms=max(latency_ai, 1),
+                    detail=detail_msg or "Google Gemini API Gateway sẵn sàng phục vụ",
+                )
+            else:
+                services["gemini_api"] = schemas.AdminHealthServiceDetail(
+                    status="DEGRADED",
+                    latency_ms=max(latency_ai, 1),
+                    detail=detail_msg or "Cảnh báo Gemini API không phản hồi như kỳ vọng",
+                )
         except Exception as err:
             latency_ai = max(int((time.perf_counter() - t0) * 1000), 1)
             services["gemini_api"] = schemas.AdminHealthServiceDetail(
@@ -432,35 +495,31 @@ Luôn xưng hô 'thầy - em' thân thiện, chuẩn mực."""
 
     start_time = time.perf_counter()
     try:
-        import google.generativeai as genai
-        genai.configure(api_key=api_key, transport="rest")
-
-        model = genai.GenerativeModel(
+        response = AIGatewayService.generate_content(
+            api_key=api_key,
             model_name=model_name,
+            contents=body.prompt,
             system_instruction=system_prompt,
-            generation_config={
-                "temperature": temperature,
-                "max_output_tokens": max_tokens,
-            },
+            temperature=temperature,
+            max_output_tokens=max_tokens,
         )
-
-        from middleware.gemini_telemetry import generate_with_telemetry
-        response = generate_with_telemetry(model, body.prompt, model_name, "Chat")
         latency_ms = max(int((time.perf_counter() - start_time) * 1000), 1)
 
+        response_text = getattr(response, "text", None) or ""
         # Đọc usage metadata nếu có
         prompt_tokens = 0
         completion_tokens = 0
-        if hasattr(response, "usage_metadata") and response.usage_metadata:
-            prompt_tokens = getattr(response.usage_metadata, "prompt_token_count", 0) or 0
-            completion_tokens = getattr(response.usage_metadata, "candidates_token_count", 0) or 0
+        usage_meta = getattr(response, "usage_metadata", None)
+        if usage_meta:
+            prompt_tokens = getattr(usage_meta, "prompt_token_count", 0) or 0
+            completion_tokens = getattr(usage_meta, "candidates_token_count", 0) or 0
         else:
             # Ước lượng nếu không có metadata
             prompt_tokens = len(body.prompt.split()) * 2
-            completion_tokens = len((response.text or "").split()) * 2
+            completion_tokens = len(response_text.split()) * 2
 
         return schemas.AdminPlaygroundResponse(
-            response_text=response.text or "",
+            response_text=response_text,
             latency_ms=latency_ms,
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
@@ -527,4 +586,152 @@ def rollback_setting_version(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Lỗi khi hoàn tác cấu hình: {err}",
         )
+
+
+# ==============================================================================
+# 9. GET /admin/settings/api-key-guide – Đọc cấu hình hướng dẫn lấy Google API Key
+# ==============================================================================
+def _build_api_key_guide_response(setting: Optional[SystemSettings]) -> schemas.ApiKeyGuideResponse:
+    """Chuyển đổi bản ghi SystemSettings sang ApiKeyGuideResponse với fallback an toàn."""
+    if setting is None:
+        return schemas.ApiKeyGuideResponse(
+            source="NONE",
+            video_url=None,
+            video_public_id=None,
+            thumbnail_url=None,
+            ai_studio_url="https://aistudio.google.com/apikey",
+            steps=list(DEFAULT_API_KEY_GUIDE_STEPS),
+            updated_at=None,
+        )
+
+    raw_steps = getattr(setting, "api_key_guide_steps", None)
+    resolved_steps = (
+        [str(s).strip() for s in raw_steps if isinstance(s, str) and s.strip()]
+        if isinstance(raw_steps, list)
+        else []
+    )
+    if not resolved_steps:
+        resolved_steps = list(DEFAULT_API_KEY_GUIDE_STEPS)
+
+    val = getattr(setting, "last_updated_at", None)
+    if isinstance(val, datetime):
+        updated_at_str = val.isoformat()
+    elif isinstance(val, str):
+        updated_at_str = val
+    else:
+        updated_at_str = None
+
+    return schemas.ApiKeyGuideResponse(
+        source=getattr(setting, "api_key_guide_source", None) or "NONE",
+        video_url=getattr(setting, "api_key_guide_video_url", None),
+        video_public_id=getattr(setting, "api_key_guide_video_public_id", None),
+        thumbnail_url=getattr(setting, "api_key_guide_thumbnail_url", None),
+        ai_studio_url=getattr(setting, "ai_studio_url", None) or "https://aistudio.google.com/apikey",
+        steps=resolved_steps,
+        updated_at=updated_at_str,
+    )
+
+
+def _best_effort_destroy_cloudinary_video(public_id: str) -> None:
+    """Xóa video Cloudinary cũ (best-effort): log cảnh báo nếu lỗi, không chặn lưu cấu hình."""
+    try:
+        cloud_name = os.getenv("CLOUDINARY_CLOUD_NAME", "").strip()
+        api_key = os.getenv("CLOUDINARY_API_KEY", "").strip()
+        api_secret = os.getenv("CLOUDINARY_API_SECRET", "").strip()
+        if cloud_name and api_key and api_secret:
+            cloudinary.config(
+                cloud_name=cloud_name,
+                api_key=api_key,
+                api_secret=api_secret,
+                secure=True,
+            )
+        cloudinary.uploader.destroy(public_id, resource_type="video")
+    except Exception as err:
+        logger.warning(f"[AdminSettings] Không thể xóa video Cloudinary cũ ({public_id}): {err}")
+
+
+@router.get("/api-key-guide", response_model=schemas.ApiKeyGuideResponse)
+def get_admin_api_key_guide(db: Session = Depends(get_db)):
+    """Đọc cấu hình Video / YouTube & các bước hướng dẫn lấy Google API Key (chỉ ADMIN)."""
+    setting = db.query(SystemSettings).filter_by(id="current").first()
+    return _build_api_key_guide_response(setting)
+
+
+# ==============================================================================
+# 10. PUT /admin/settings/api-key-guide – Cập nhật hướng dẫn lấy Google API Key
+# ==============================================================================
+@router.put("/api-key-guide", response_model=schemas.ApiKeyGuideResponse)
+def update_admin_api_key_guide(
+    body: schemas.AdminApiKeyGuideUpdateRequest,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(dependencies.require_role(["ADMIN"])),
+):
+    """
+    Cập nhật cấu hình Video / YouTube hướng dẫn lấy Google API Key:
+      - Hỗ trợ source: CLOUDINARY | YOUTUBE | NONE.
+      - Nếu chuyển sang NONE hoặc thay thế video Cloudinary cũ (old_public_id != new_public_id),
+        thực hiện best-effort xóa video cũ trên Cloudinary.
+      - Lưu 6 cột guide trên SystemSettings (id='current').
+      - Xóa cả system_settings cache lẫn Redis cache API_KEY_GUIDE_CACHE_KEY.
+    """
+    if body.source not in ("CLOUDINARY", "YOUTUBE", "NONE"):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Giá trị source phải là CLOUDINARY, YOUTUBE hoặc NONE.",
+        )
+
+    setting = db.query(SystemSettings).filter_by(id="current").first()
+    if not setting:
+        setting = SystemSettings(**DEFAULT_SYSTEM_SETTINGS)
+        db.add(setting)
+        db.flush()
+
+    old_public_id = (getattr(setting, "api_key_guide_video_public_id", None) or "").strip() or None
+
+    new_source = body.source
+    if new_source == "NONE":
+        new_video_url = None
+        new_video_public_id = None
+        new_thumbnail_url = None
+    elif new_source == "YOUTUBE":
+        new_video_url = (body.video_url or "").strip() or None
+        new_video_public_id = None
+        new_thumbnail_url = (body.thumbnail_url or "").strip() or None
+    else:  # CLOUDINARY
+        new_video_url = (body.video_url or "").strip() or None
+        new_video_public_id = (body.video_public_id or "").strip() or None
+        new_thumbnail_url = (body.thumbnail_url or "").strip() or None
+
+    new_ai_studio_url = (body.ai_studio_url or "").strip() or "https://aistudio.google.com/apikey"
+    cleaned_steps = [s.strip() for s in (body.steps or []) if isinstance(s, str) and s.strip()]
+    resolved_steps = cleaned_steps if cleaned_steps else list(DEFAULT_API_KEY_GUIDE_STEPS)
+
+    # Best-effort xóa video Cloudinary cũ khi chuyển source hoặc thay public_id mới
+    if old_public_id and (new_source != "CLOUDINARY" or old_public_id != new_video_public_id):
+        _best_effort_destroy_cloudinary_video(old_public_id)
+
+    changed_by = current_user.get("email") or current_user.get("username") or "admin@socratickid.edu.vn"
+
+    setting.api_key_guide_source = new_source
+    setting.api_key_guide_video_url = new_video_url
+    setting.api_key_guide_video_public_id = new_video_public_id
+    setting.api_key_guide_thumbnail_url = new_thumbnail_url
+    setting.ai_studio_url = new_ai_studio_url
+    setting.api_key_guide_steps = resolved_steps
+    setting.last_updated_by = changed_by
+    setting.last_updated_at = datetime.now(timezone.utc)
+
+    db.commit()
+    db.refresh(setting)
+
+    # Invalidate cả cache system settings lẫn cache guide riêng
+    invalidate_system_settings_cache()
+    try:
+        redis_client = _get_sync_redis()
+        if redis_client is not None:
+            redis_client.delete(API_KEY_GUIDE_CACHE_KEY)
+    except Exception as err:
+        logger.warning(f"[AdminSettings] Không thể xóa Redis cache {API_KEY_GUIDE_CACHE_KEY}: {err}")
+
+    return _build_api_key_guide_response(setting)
 

@@ -49,6 +49,16 @@ class ChatSessionVersionMiddleware(BaseHTTPMiddleware):
                         try:
                             user = db.query(models.User).filter(models.User.id == str(user_id)).first()
                             if user:
+                                if getattr(user, "is_active", True) is False:
+                                    return JSONResponse(
+                                        status_code=403,
+                                        content={
+                                            "detail": {
+                                                "error_code": "ACCOUNT_LOCKED",
+                                                "message": "Tài khoản học tập của con đang được bố/mẹ tạm khóa.",
+                                            }
+                                        },
+                                    )
                                 db_version = getattr(user, "session_version", 1) or 1
                                 # Nếu token không có session_version hoặc bị lệch với DB -> SESSION_STALE
                                 if token_version is None or int(token_version) != int(db_version):
@@ -114,6 +124,16 @@ class JWTMiddleware(BaseHTTPMiddleware):
                     try:
                         user = db.query(models.User).filter(models.User.id == str(user_id)).first()
                         if user:
+                            if getattr(user, "is_active", True) is False:
+                                return JSONResponse(
+                                    status_code=403,
+                                    content={
+                                        "detail": {
+                                            "error_code": "ACCOUNT_LOCKED",
+                                            "message": "Tài khoản học tập của con đang được bố/mẹ tạm khóa.",
+                                        }
+                                    },
+                                )
                             db_version = getattr(user, "session_version", 1) or 1
                             if token_session_version is None or int(token_session_version) != int(db_version):
                                 return JSONResponse(

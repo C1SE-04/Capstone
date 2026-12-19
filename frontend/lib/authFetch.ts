@@ -99,6 +99,30 @@ async function doRefresh(
         body: JSON.stringify({ refresh_token: refreshToken }),
       });
 
+      if (refreshRes.status === 403) {
+        try {
+          const errBody = await refreshRes.clone().json();
+          const code = errBody?.detail?.error_code || errBody?.error_code;
+          if (code === "ACCOUNT_LOCKED" && typeof window !== "undefined") {
+            window.dispatchEvent(
+              new CustomEvent("SOCRATIC_ACCOUNT_LOCKED", {
+                detail: {
+                  error_code: "ACCOUNT_LOCKED",
+                  message:
+                    errBody?.detail?.message ||
+                    errBody?.message ||
+                    "Tài khoản học tập của con đang được bố/mẹ tạm khóa.",
+                },
+              })
+            );
+            await nextAuth.signOut({ callbackUrl: "/?auth_error=ACCOUNT_LOCKED" });
+          }
+        } catch {
+          // ignore parse error
+        }
+        return null;
+      }
+
       if (refreshRes.ok) {
         const refreshData = await refreshRes.json();
         const newAccessToken: string = refreshData.access_token;
@@ -204,6 +228,36 @@ export async function authFetch(
 
   // Lần gọi đầu tiên
   const response = await fetch(url, initialOptions);
+
+  // Xử lý 403 ACCOUNT_LOCKED sạch sẽ
+  if (response.status === 403) {
+    try {
+      const body = await response.clone().json();
+      const errorCode = body?.detail?.error_code || body?.error_code;
+      if (errorCode === "ACCOUNT_LOCKED" && typeof window !== "undefined") {
+        const urlStr = typeof url === "string" ? url : url.toString();
+        const isChatEndpoint = urlStr.includes("/chat");
+        window.dispatchEvent(
+          new CustomEvent("SOCRATIC_ACCOUNT_LOCKED", {
+            detail: {
+              error_code: "ACCOUNT_LOCKED",
+              message:
+                body?.detail?.message ||
+                body?.message ||
+                "Tài khoản học tập của con đang được bố/mẹ tạm khóa.",
+            },
+          })
+        );
+        if (!isChatEndpoint) {
+          const nextAuth = await import("next-auth/react");
+          await nextAuth.signOut({ callbackUrl: "/?auth_error=ACCOUNT_LOCKED" });
+        }
+      }
+    } catch {
+      // Body không phải JSON -> bỏ qua
+    }
+    return response;
+  }
 
   // Chỉ can thiệp khi gặp 401
   if (response.status !== 401) {

@@ -14,7 +14,9 @@ import Link from "next/link";
 import { Send, Bot, User, ArrowLeft } from "lucide-react";
 import Lottie from "lottie-react";
 import { useRouter } from "next/navigation";
+import { useSession } from "next-auth/react";
 import AuthForm from "@/components/AuthForm";
+import { ByokErrorModal, ByokErrorState } from "@/components/chat/ByokErrorModal";
 import { getOrCreateGuestId, getGuestHeaders } from "@/lib/guestId";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -204,6 +206,9 @@ export default function TryPage() {
   // Modal states (Task 113)
   const [showTrialExpired, setShowTrialExpired] = useState(false);
   const [showAuthForm, setShowAuthForm] = useState(false);
+  const [byokError, setByokError] = useState<ByokErrorState | null>(null);
+  const { data: session } = useSession();
+  const isLoggedStudent = (session?.user as any)?.role === "STUDENT";
 
   // US 4.3 & US 11.1: Quản lý giới hạn câu hỏi dùng thử & chống spam
   const [guestLimit, setGuestLimit] = useState(10);
@@ -286,22 +291,8 @@ export default function TryPage() {
       return;
     }
 
-    const currentCount = trialCount + 1;
-    setTrialCount(currentCount);
-
-    if (typeof window !== "undefined") {
-      localStorage.setItem("sk_trial_count", currentCount.toString());
-      if (!localStorage.getItem("sk_trial_reset_at")) {
-        localStorage.setItem(
-          "sk_trial_reset_at",
-          (Date.now() + 24 * 60 * 60 * 1000).toString()
-        );
-      }
-    }
-
-    if (currentCount >= guestLimit) {
-      setIsTrialExpired(true);
-    }
+    let reachedLimitThisTurn = false;
+    let byokOrAuthBlocked = false;
 
     const userMsg: Message = {
       id: createMessageId("user"),
@@ -319,13 +310,18 @@ export default function TryPage() {
 
     const BACKEND_URL = process.env.NEXT_PUBLIC_BACKEND_URL || "http://127.0.0.1:8000";
     try {
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+        ...getGuestHeaders(), // { "X-Guest-ID": "<uuid từ localStorage>" }
+      };
+      if ((session as any)?.access_token) {
+        headers["Authorization"] = `Bearer ${(session as any).access_token}`;
+      }
+
       // Task 89: Kẹp X-Guest-ID vào header để backend nhận diện và đếm số câu
       const response = await fetch(`${BACKEND_URL}/chat/orchestrator`, {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          ...getGuestHeaders(), // { "X-Guest-ID": "<uuid từ localStorage>" }
-        },
+        headers,
         body: JSON.stringify({
           session_id: sessionId,
           prompt: trimmed,
@@ -334,9 +330,36 @@ export default function TryPage() {
         }),
       });
 
+      // Học sinh đã đăng nhập vào /try hoặc bị khóa / thiếu Key
+      if (response.status === 403 || response.status === 402) {
+        byokOrAuthBlocked = true;
+        setMessages((prev) => prev.filter((m) => m.id !== botId));
+        const errData = await response.json().catch(() => ({}));
+        const code =
+          errData?.detail?.error_code ||
+          errData?.error_code ||
+          (response.status === 402 ? "ERR_NO_API_KEY" : "BYOK_REQUIRED_FOR_STUDENT");
+        const msg =
+          errData?.detail?.message ||
+          errData?.message ||
+          undefined;
+        setByokError({ errorCode: code, message: msg });
+        return;
+      }
+
       // ── Hết lượt dùng thử → hiện bảng thông báo (US 4.3 - AC1, AC2, AC3) ──
       if (response.status === 429) {
         setMessages((prev) => prev.filter((m) => m.id !== botId));
+        const errData = await response.json().catch(() => ({}));
+        const code = errData?.detail?.error_code || errData?.error_code;
+        if (code === "ERR_BYOK_QUOTA_EXCEEDED") {
+          byokOrAuthBlocked = true;
+          setByokError({
+            errorCode: "ERR_BYOK_QUOTA_EXCEEDED",
+            message: errData?.detail?.message || errData?.message,
+          });
+          return;
+        }
         setIsTrialExpired(true);
         setShowTrialExpired(true);
         if (typeof window !== "undefined") {
@@ -350,18 +373,45 @@ export default function TryPage() {
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
       let isDone = false;
+      let buffer = "";
+      let currentEvent = "";
 
       while (!isDone) {
         const { value, done } = await reader.read();
         isDone = done;
         if (value) {
-          const chunkStr = decoder.decode(value, { stream: true });
-          for (const line of chunkStr.split("\n")) {
-            if (!line.startsWith("data: ")) continue;
-            const dataStr = line.slice(6).trim();
+          buffer += decoder.decode(value, { stream: true });
+        }
+        if (done) {
+          buffer += decoder.decode();
+        }
+        const lines = buffer.split("\n");
+        buffer = done ? "" : (lines.pop() ?? "");
+
+        for (const rawLine of lines) {
+          const line = rawLine.replace(/\r$/, "");
+          if (line === "") {
+            currentEvent = "";
+            continue;
+          }
+          if (line.startsWith("event:")) {
+            currentEvent = line.slice(6).trim();
+            continue;
+          }
+          if (line.startsWith("data:")) {
+            const dataStr = line.slice(5).trim();
             if (!dataStr || dataStr === "{}") continue;
             try {
               const obj = JSON.parse(dataStr);
+              if (currentEvent === "error") {
+                byokOrAuthBlocked = true;
+                setMessages((prev) => prev.filter((m) => m.id !== botId));
+                setByokError({
+                  errorCode: obj.error_code || "ERR_BYOK_INVALID",
+                  message: obj.message,
+                });
+                return;
+              }
               if (obj.text) {
                 const chunk = obj.text;
                 setMessages((prev) =>
@@ -376,6 +426,23 @@ export default function TryPage() {
           }
         }
       }
+
+      // Chỉ tăng sk_trial_count cho khách sau khi request hợp lệ (không bị chặn 402/403/BYOK)
+      const nextCount = trialCount + 1;
+      setTrialCount(nextCount);
+      if (typeof window !== "undefined") {
+        localStorage.setItem("sk_trial_count", nextCount.toString());
+        if (!localStorage.getItem("sk_trial_reset_at")) {
+          localStorage.setItem(
+            "sk_trial_reset_at",
+            (Date.now() + 24 * 60 * 60 * 1000).toString()
+          );
+        }
+      }
+      if (nextCount >= guestLimit) {
+        setIsTrialExpired(true);
+        reachedLimitThisTurn = true;
+      }
     } catch (err) {
       console.error("Lỗi kết nối backend:", err);
       setMessages((prev) =>
@@ -387,9 +454,9 @@ export default function TryPage() {
       );
     } finally {
       setIsTyping(false);
-      if (currentCount >= guestLimit) {
+      if (reachedLimitThisTurn && !byokOrAuthBlocked) {
         setShowTrialExpired(true);
-      } else {
+      } else if (!byokOrAuthBlocked) {
         inputRef.current?.focus();
       }
     }
@@ -432,16 +499,35 @@ export default function TryPage() {
           Chế độ dùng thử · Không lưu lịch sử
         </span>
 
-        {/* Nút Đăng nhập — bấm mở AuthForm modal (Task 113) */}
-        <button
-          id="try-page-login-btn"
-          onClick={handleOpenAuth}
-          className="text-sm font-semibold text-[#C1762A] hover:text-[#8C4905] transition-colors cursor-pointer
-                     bg-[#F1CCA6]/60 hover:bg-[#F1CCA6] px-4 py-1.5 rounded-lg border border-[#C1762A]/20"
-        >
-          Đăng nhập →
-        </button>
+        {/* Nút Đăng nhập / Vào phòng học — bấm mở AuthForm hoặc vào /dashboard */}
+        {isLoggedStudent ? (
+          <Link
+            href="/dashboard/chat"
+            className="text-sm font-semibold text-white bg-[#C1762A] hover:bg-[#8C4905] transition-colors px-4 py-1.5 rounded-lg shadow-xs"
+          >
+            Vào phòng học →
+          </Link>
+        ) : (
+          <button
+            id="try-page-login-btn"
+            onClick={handleOpenAuth}
+            className="text-sm font-semibold text-[#C1762A] hover:text-[#8C4905] transition-colors cursor-pointer
+                       bg-[#F1CCA6]/60 hover:bg-[#F1CCA6] px-4 py-1.5 rounded-lg border border-[#C1762A]/20"
+          >
+            Đăng nhập →
+          </button>
+        )}
         </header>
+
+        {isLoggedStudent && (
+          <div className="bg-amber-50 border-b border-amber-200 px-4 py-2 text-center text-xs text-[#8C4905] font-medium">
+            Con đang đăng nhập bằng tài khoản học sinh. Hãy{" "}
+            <Link href="/dashboard/chat" className="font-extrabold underline text-[#C1762A]">
+              vào phòng học chính
+            </Link>{" "}
+            để sử dụng Chìa khóa AI của gia đình nhé!
+          </div>
+        )}
 
         {/* ── Grade Selector (Lớp 4 - Lớp 9) ── */}
         <div className="w-full px-4 py-2">
@@ -643,6 +729,9 @@ export default function TryPage() {
 
       {/* ── Modal: AuthForm giống trang chủ (Task 113) ── */}
       {showAuthForm && <AuthForm onClose={() => setShowAuthForm(false)} />}
+
+      {/* ── Modal Chú Cú thân thiện khi học sinh đã đăng nhập vào /try ── */}
+      <ByokErrorModal error={byokError} onClose={() => setByokError(null)} />
     </div>
   );
 }

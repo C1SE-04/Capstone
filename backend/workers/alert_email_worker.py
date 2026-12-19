@@ -19,8 +19,67 @@ from services.email_service import (
 from agents.email_alert_generator import (
     generate_academic_alert_email,
     generate_safety_alert_email,
+    _fallback_academic_alert,
+    _fallback_safety_alert,
 )
 from agents.problem_title_generator import generate_friendly_problem_title
+from services.ai_key_resolver import AIKeyResolver
+
+
+def _resolve_parents_for_student(
+    db: Session,
+    student: Optional[models.User],
+) -> Tuple[List[models.User], Optional[str]]:
+    """Tìm danh sách phụ huynh sở hữu/liên kết với học sinh (hỗ trợ cả owner_parent_id & ParentStudentLink)."""
+    if not student:
+        return [], None
+
+    links = (
+        db.query(models.ParentStudentLink)
+        .filter(models.ParentStudentLink.student_id == student.id)
+        .order_by(models.ParentStudentLink.created_at.asc())
+        .all()
+    )
+    student_nickname = next(
+        (l.student_nickname for l in links if l.student_nickname and l.student_nickname.strip()),
+        None,
+    )
+
+    parent_ids: List[str] = []
+    owner_id = getattr(student, "owner_parent_id", None)
+    if owner_id:
+        parent_ids.append(owner_id)
+    for l in links:
+        if l.parent_id and l.parent_id not in parent_ids:
+            parent_ids.append(l.parent_id)
+
+    if not parent_ids:
+        return [], student_nickname
+
+    parents_by_id = {
+        u.id: u
+        for u in db.query(models.User).filter(models.User.id.in_(parent_ids)).all()
+    }
+    ordered_parents = [parents_by_id[pid] for pid in parent_ids if pid in parents_by_id]
+    return ordered_parents, student_nickname
+
+
+def _resolve_worker_byok_context(
+    db: Session,
+    student: Optional[models.User],
+    parents: List[models.User],
+):
+    """Lấy key BYOK từ kho phụ huynh cho worker nền (không bao giờ fallback sang key hệ thống)."""
+    if not student or (student.role or "").upper() == "GUEST" or student.id == "guest-user-id":
+        return None
+    ctx = AIKeyResolver.resolve_optional_for_student(db, student.id)
+    if ctx is not None:
+        return ctx
+    for p in parents:
+        ctx = AIKeyResolver.resolve_optional_for_monitor(db, p.id)
+        if ctx is not None:
+            return ctx
+    return None
 
 
 def get_parent_notify_email(parent: "models.User") -> Optional[str]:
@@ -82,10 +141,14 @@ def resolve_problem_display_title(
             score.problem_text
             or "Bài toán luyện tập môn Toán"
         )
+        is_guest_student = (not student_id) or (student_id == "guest-user-id")
+        title_key_ctx = None if is_guest_student else AIKeyResolver.resolve_optional_for_student(db, student_id)
         try:
             auto_title_obj = generate_friendly_problem_title(
                 problem_text=prob_text,
-                grade=student_grade
+                grade=student_grade,
+                api_key=title_key_ctx.api_key if title_key_ctx else None,
+                allow_system_fallback=is_guest_student,
             )
             resolved_friendly_title = auto_title_obj.friendly_parent_title
         except Exception:
@@ -135,15 +198,8 @@ def process_safety_alerts(db: Session) -> int:
 
             student = db.query(models.User).filter(models.User.id == student_id).first() if student_id else None
 
-            # 2. Tìm danh sách phụ huynh được liên kết
-            parents: List[models.User] = []
-            student_nickname: Optional[str] = None
-            if student:
-                links = db.query(models.ParentStudentLink).filter(models.ParentStudentLink.student_id == student.id).all()
-                if links:
-                    parent_ids = [l.parent_id for l in links]
-                    parents = db.query(models.User).filter(models.User.id.in_(parent_ids)).all()
-                    student_nickname = links[0].student_nickname
+            # 2. Tìm danh sách phụ huynh sở hữu / liên kết
+            parents, student_nickname = _resolve_parents_for_student(db, student)
 
             student_name = student_nickname or (
                 (student.username or (student.email.split("@")[0] if student.email else "Học sinh"))
@@ -177,7 +233,12 @@ def process_safety_alerts(db: Session) -> int:
 
             incident_time_str = log.created_at.strftime("%Y-%m-%d %H:%M:%S") if log.created_at else now_utc.strftime("%Y-%m-%d %H:%M:%S")
 
-            # 4. Sinh nội dung email cảnh báo ngôn từ qua AI Generator
+            if not parents:
+                log.parent_notified_at = now_utc
+                db.commit()
+                continue
+
+            # 4. Sinh nội dung email cảnh báo ngôn từ bằng BYOK Key của Phụ huynh (fallback mẫu nếu hết key)
             req = schemas.SafetyAlertGenerateRequest(
                 student_id=student_id or "anonymous",
                 student_name=student_name,
@@ -186,40 +247,50 @@ def process_safety_alerts(db: Session) -> int:
                 original_message=log.user_query,
                 incident_time=incident_time_str,
             )
-            email_result = generate_safety_alert_email(request_data=req)
+            safety_key_ctx = _resolve_worker_byok_context(db, student, parents)
+            email_result = AIKeyResolver.execute_byok_with_fallback(
+                db=db,
+                key_context=safety_key_ctx,
+                ai_call_fn=lambda k: generate_safety_alert_email(
+                    request_data=req,
+                    api_key=k,
+                    allow_system_fallback=False,
+                    raise_on_api_error=True,
+                ),
+                fallback_fn=lambda reason: _fallback_safety_alert(req, reason),
+            )
 
             # 5. Gửi email tới tất cả phụ huynh được liên kết
-            if parents:
-                html_body = render_safety_alert_html(email_result.model_dump())
-                text_body = (
-                    f"Thông báo nhắc nhở ngôn từ SocraticKid\n\n"
-                    f"Học sinh: {student_name} (Lớp {grade})\n"
-                    f"Trích đoạn phát ngôn thực tế: {email_result.censored_snippet}\n"
-                    f"Phân tích: {email_result.context_analysis}\n"
-                    f"Định hướng: {email_result.tone_guidance_for_parent}\n"
+            html_body = render_safety_alert_html(email_result.model_dump())
+            text_body = (
+                f"Thông báo nhắc nhở ngôn từ SocraticKid\n\n"
+                f"Học sinh: {student_name} (Lớp {grade})\n"
+                f"Trích đoạn phát ngôn thực tế: {email_result.censored_snippet}\n"
+                f"Phân tích: {email_result.context_analysis}\n"
+                f"Định hướng: {email_result.tone_guidance_for_parent}\n"
+            )
+
+            for parent in parents:
+                notify_email = get_parent_notify_email(parent)
+                send_email(
+                    to_email=notify_email,
+                    subject=email_result.email_subject,
+                    text_content=text_body,
+                    html_content=html_body,
+                    category="SAFETY_ALERT",
                 )
 
-                for parent in parents:
-                    notify_email = get_parent_notify_email(parent)
-                    send_email(
-                        to_email=notify_email,
-                        subject=email_result.email_subject,
-                        text_content=text_body,
-                        html_content=html_body,
-                        category="SAFETY_ALERT",
-                    )
-
-                    # Ghi vết lịch sử thông báo
-                    alert_log = models.ParentAlertLog(
-                        student_id=student.id,
-                        parent_id=parent.id,
-                        alert_type="SAFETY",
-                        recipient_email=notify_email,
-                        subject=email_result.email_subject,
-                        email_body=html_body,
-                        trigger_reason=log.reason or "Vi phạm quy tắc ngôn từ trong chat",
-                    )
-                    db.add(alert_log)
+                # Ghi vết lịch sử thông báo
+                alert_log = models.ParentAlertLog(
+                    student_id=student.id,
+                    parent_id=parent.id,
+                    alert_type="SAFETY",
+                    recipient_email=notify_email,
+                    subject=email_result.email_subject,
+                    email_body=html_body,
+                    trigger_reason=log.reason or "Vi phạm quy tắc ngôn từ trong chat",
+                )
+                db.add(alert_log)
 
             # 6. Đánh dấu log đã được thông báo để không gửi lại
             log.parent_notified_at = now_utc
@@ -250,13 +321,8 @@ def process_academic_alerts(db: Session, cooldown_hours: int = 24) -> int:
 
     for student in students:
         try:
-            # 1. Tìm phụ huynh của học sinh
-            links = db.query(models.ParentStudentLink).filter(models.ParentStudentLink.student_id == student.id).all()
-            if not links:
-                continue
-
-            parent_ids = [l.parent_id for l in links]
-            parents = db.query(models.User).filter(models.User.id.in_(parent_ids)).all()
+            # 1. Tìm phụ huynh sở hữu / liên kết với học sinh
+            parents, student_nickname = _resolve_parents_for_student(db, student)
             if not parents:
                 continue
 
@@ -328,11 +394,11 @@ def process_academic_alerts(db: Session, cooldown_hours: int = 24) -> int:
                 else "Tỷ lệ Chưa hiểu tăng đột biến trong các bài gần đây"
             )
 
-            student_name = links[0].student_nickname or student.username or (
+            student_name = student_nickname or student.username or (
                 student.email.split("@")[0] if student.email else "Học sinh"
             )
 
-            # 6. Gọi Gemini sinh email Cảnh Báo Học Tập
+            # 6. Gọi Gemini sinh email Cảnh Báo Học Tập bằng BYOK Key của Phụ huynh (fallback mẫu nếu hết key)
             req = schemas.AcademicAlertGenerateRequest(
                 student_id=student.id,
                 student_name=student_name,
@@ -342,7 +408,18 @@ def process_academic_alerts(db: Session, cooldown_hours: int = 24) -> int:
                 recent_problems=problems_summary,
                 average_recent_score=avg_score,
             )
-            email_result = generate_academic_alert_email(request_data=req)
+            acad_key_ctx = _resolve_worker_byok_context(db, student, parents)
+            email_result = AIKeyResolver.execute_byok_with_fallback(
+                db=db,
+                key_context=acad_key_ctx,
+                ai_call_fn=lambda k: generate_academic_alert_email(
+                    request_data=req,
+                    api_key=k,
+                    allow_system_fallback=False,
+                    raise_on_api_error=True,
+                ),
+                fallback_fn=lambda reason: _fallback_academic_alert(req, reason),
+            )
 
             # 7. Gửi email và lưu nhật ký
             html_body = render_academic_alert_html(email_result.model_dump())

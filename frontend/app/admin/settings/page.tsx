@@ -32,6 +32,13 @@ import {
   Mail,
   BookOpen,
   Network,
+  Video,
+  UploadCloud,
+  Trash2,
+  Plus,
+  ExternalLink,
+  PlayCircle,
+  Film,
 } from "lucide-react";
 import { authFetch } from "@/lib/authFetch";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
@@ -194,8 +201,8 @@ const INITIAL_CURATED_MODELS: ModelOption[] = [
   },
 ];
 
-// Định nghĩa 5 Tabs chuyên nghiệp (T10.3.4)
-type TabId = "models" | "pedagogy" | "ratelimits" | "playground" | "audits";
+// Định nghĩa 6 Tabs chuyên nghiệp (T10.3.4 + Phase 1 BYOK)
+type TabId = "models" | "pedagogy" | "ratelimits" | "playground" | "audits" | "guide";
 
 interface TabItem {
   id: TabId;
@@ -239,7 +246,40 @@ const TABS: TabItem[] = [
     subtitle: "Mô phỏng SGK & Lịch sử hoàn tác",
     icon: History,
   },
+  {
+    id: "guide",
+    label: "Hướng dẫn API Key",
+    subtitle: "Video Cloudinary / YouTube",
+    icon: Video,
+    badge: "BYOK",
+  },
 ];
+
+interface ApiKeyGuideState {
+  source: "CLOUDINARY" | "YOUTUBE" | "NONE";
+  video_url: string;
+  video_public_id: string;
+  thumbnail_url: string;
+  ai_studio_url: string;
+  steps: string[];
+  updated_at?: string | null;
+}
+
+const DEFAULT_GUIDE_STEPS = [
+  "Mở Google AI Studio và đăng nhập bằng tài khoản Gmail của phụ huynh.",
+  "Nhấn \"Create API key\" để tạo khóa miễn phí.",
+  "Sao chép chuỗi khóa bắt đầu bằng \"AIza...\".",
+  "Dán vào mục Chìa khóa AI trên trang Phụ huynh và lưu lại.",
+];
+
+function extractYoutubeEmbed(url: string): string | null {
+  const m = url
+    .trim()
+    .match(
+      /(?:youtube\.com\/(?:watch\?v=|embed\/|shorts\/)|youtu\.be\/)([a-zA-Z0-9_-]{6,})/
+    );
+  return m && m[1] ? `https://www.youtube.com/embed/${m[1]}` : null;
+}
 
 export default function AdminSettingsPage() {
   const BACKEND_URL =
@@ -318,6 +358,22 @@ export default function AdminSettingsPage() {
   );
   const [rollbackConfirmAuditId, setRollbackConfirmAuditId] = useState<string | null>(null);
   const [isResetConfirmOpen, setIsResetConfirmOpen] = useState<boolean>(false);
+
+  // Phase 1 BYOK: Hướng dẫn API Key (Tab "guide")
+  const [guideState, setGuideState] = useState<ApiKeyGuideState>({
+    source: "NONE",
+    video_url: "",
+    video_public_id: "",
+    thumbnail_url: "",
+    ai_studio_url: "https://aistudio.google.com/apikey",
+    steps: DEFAULT_GUIDE_STEPS,
+    updated_at: null,
+  });
+  const [isLoadingGuide, setIsLoadingGuide] = useState<boolean>(false);
+  const [isSavingGuide, setIsSavingGuide] = useState<boolean>(false);
+  const [isUploadingVideo, setIsUploadingVideo] = useState<boolean>(false);
+  const [uploadProgress, setUploadProgress] = useState<number>(0);
+  const [isDraggingVideo, setIsDraggingVideo] = useState<boolean>(false);
 
   const triggerToast = (
     msg: string,
@@ -506,10 +562,191 @@ export default function AdminSettingsPage() {
     }
   }, [BACKEND_URL]);
 
+  const loadApiKeyGuide = useCallback(async () => {
+    setIsLoadingGuide(true);
+    try {
+      const res = await authFetch(`${BACKEND_URL}/admin/settings/api-key-guide`);
+      if (res.ok) {
+        const data = await res.json();
+        setGuideState({
+          source: (data.source || "NONE") as "CLOUDINARY" | "YOUTUBE" | "NONE",
+          video_url: data.video_url || "",
+          video_public_id: data.video_public_id || "",
+          thumbnail_url: data.thumbnail_url || "",
+          ai_studio_url: data.ai_studio_url || "https://aistudio.google.com/apikey",
+          steps:
+            Array.isArray(data.steps) && data.steps.length > 0
+              ? data.steps
+              : DEFAULT_GUIDE_STEPS,
+          updated_at: data.updated_at || null,
+        });
+      }
+    } catch (err) {
+      console.warn("[Admin Settings] Không thể tải hướng dẫn API Key:", err);
+    } finally {
+      setIsLoadingGuide(false);
+    }
+  }, [BACKEND_URL]);
+
   useEffect(() => {
     loadSettings();
     loadAudits();
-  }, [loadSettings, loadAudits]);
+    loadApiKeyGuide();
+  }, [loadSettings, loadAudits, loadApiKeyGuide]);
+
+  // Upload Video trực tiếp lên Cloudinary qua Direct Signed Upload
+  const handleUploadGuideVideo = async (file: File) => {
+    const ext = file.name.split(".").pop()?.toLowerCase() || "";
+    if (!["mp4", "webm", "mov"].includes(ext)) {
+      triggerToast("Chỉ hỗ trợ định dạng video .mp4, .webm hoặc .mov.", "error");
+      return;
+    }
+    if (file.size > 104857600) {
+      triggerToast("Dung lượng video vượt quá giới hạn tối đa 100MB.", "error");
+      return;
+    }
+
+    setIsUploadingVideo(true);
+    setUploadProgress(0);
+    try {
+      const sigRes = await authFetch(`${BACKEND_URL}/upload/video-signature`);
+      if (!sigRes.ok) {
+        const err = await sigRes.json().catch(() => ({}));
+        throw new Error(err?.detail || "Không thể lấy chữ ký upload video.");
+      }
+      const sig = await sigRes.json();
+
+      const formData = new FormData();
+      formData.append("file", file);
+      formData.append("api_key", String(sig.api_key));
+      formData.append("timestamp", String(sig.timestamp));
+      formData.append("folder", String(sig.folder));
+      formData.append("signature", String(sig.signature));
+
+      const uploadData: any = await new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open(
+          "POST",
+          `https://api.cloudinary.com/v1_1/${sig.cloud_name}/video/upload`
+        );
+        xhr.upload.onprogress = (evt) => {
+          if (evt.lengthComputable) {
+            const pct = Math.min(99, Math.round((evt.loaded / evt.total) * 100));
+            setUploadProgress(pct);
+          }
+        };
+        xhr.onload = () => {
+          if (xhr.status >= 200 && xhr.status < 300) {
+            try {
+              resolve(JSON.parse(xhr.responseText));
+            } catch {
+              reject(new Error("Phản hồi Cloudinary không hợp lệ."));
+            }
+          } else {
+            let msg = "Upload video lên Cloudinary thất bại.";
+            try {
+              const errJson = JSON.parse(xhr.responseText);
+              msg = errJson?.error?.message || msg;
+            } catch {
+              // ignore
+            }
+            reject(new Error(msg));
+          }
+        };
+        xhr.onerror = () => reject(new Error("Lỗi mạng khi upload video lên Cloudinary."));
+        xhr.send(formData);
+      });
+
+      setUploadProgress(100);
+      const secureUrl: string = uploadData.secure_url || uploadData.url || "";
+      const publicId: string = uploadData.public_id || "";
+      const thumbUrl = secureUrl
+        ? secureUrl.replace(/\.(mp4|webm|mov)(\?.*)?$/i, ".jpg")
+        : "";
+
+      setGuideState((prev) => ({
+        ...prev,
+        source: "CLOUDINARY",
+        video_url: secureUrl,
+        video_public_id: publicId,
+        thumbnail_url: thumbUrl,
+      }));
+      triggerToast(
+        "Đã tải video lên Cloudinary! Nhấn 'Lưu Hướng dẫn API Key' để áp dụng cho phụ huynh.",
+        "success"
+      );
+    } catch (err: any) {
+      triggerToast(err?.message || "Lỗi upload video.", "error");
+    } finally {
+      setIsUploadingVideo(false);
+    }
+  };
+
+  const handleSaveApiKeyGuide = async (override?: Partial<ApiKeyGuideState>) => {
+    setIsSavingGuide(true);
+    try {
+      const merged = { ...guideState, ...override };
+      const cleanSteps = merged.steps
+        .map((s) => s.trim())
+        .filter((s) => s.length > 0);
+      const payload = {
+        source: merged.source,
+        video_url:
+          merged.source === "NONE" ? null : merged.video_url.trim() || null,
+        video_public_id:
+          merged.source === "CLOUDINARY"
+            ? merged.video_public_id.trim() || null
+            : null,
+        thumbnail_url:
+          merged.source === "CLOUDINARY"
+            ? merged.thumbnail_url.trim() || null
+            : null,
+        ai_studio_url:
+          merged.ai_studio_url.trim() || "https://aistudio.google.com/apikey",
+        steps: cleanSteps,
+      };
+
+      const res = await authFetch(`${BACKEND_URL}/admin/settings/api-key-guide`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err?.detail || "Không thể lưu hướng dẫn API Key.");
+      }
+
+      const saved = await res.json();
+      setGuideState({
+        source: (saved.source || "NONE") as "CLOUDINARY" | "YOUTUBE" | "NONE",
+        video_url: saved.video_url || "",
+        video_public_id: saved.video_public_id || "",
+        thumbnail_url: saved.thumbnail_url || "",
+        ai_studio_url:
+          saved.ai_studio_url || "https://aistudio.google.com/apikey",
+        steps:
+          Array.isArray(saved.steps) && saved.steps.length > 0
+            ? saved.steps
+            : DEFAULT_GUIDE_STEPS,
+        updated_at: saved.updated_at || null,
+      });
+      triggerToast("Đã lưu Hướng dẫn API Key & làm mới cache Redis!", "success");
+    } catch (err: any) {
+      triggerToast(err?.message || "Lỗi khi lưu hướng dẫn API Key.", "error");
+    } finally {
+      setIsSavingGuide(false);
+    }
+  };
+
+  const handleRemoveGuideVideo = async () => {
+    await handleSaveApiKeyGuide({
+      source: "NONE",
+      video_url: "",
+      video_public_id: "",
+      thumbnail_url: "",
+    });
+  };
 
   // =====================================================================
   // 3. LƯU CẤU HÌNH (PUT /admin/settings) — HOT-RELOADING TỨC THÌ
@@ -830,10 +1067,10 @@ export default function AdminSettingsPage() {
       </div>
 
       {/* ===================================================================
-          BỐ CỤC 5 TABS CHUYÊN NGHIỆP (T10.3.4)
+          BỐ CỤC 6 TABS CHUYÊN NGHIỆP (T10.3.4 + BYOK)
           =================================================================== */}
       <div className="bg-white rounded-2xl border border-[#F1CCA6] shadow-xs p-2">
-        <div className="grid grid-cols-2 md:grid-cols-5 gap-1.5">
+        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-1.5">
           {TABS.map((tab) => {
             const Icon = tab.icon;
             const isActive = activeTab === tab.id;
@@ -1944,6 +2181,315 @@ export default function AdminSettingsPage() {
                 </table>
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* ===================================================================
+          TAB 6: HƯỚNG DẪN API KEY (CLOUDINARY VIDEO / YOUTUBE & AI STUDIO)
+          =================================================================== */}
+      {activeTab === "guide" && (
+        <div className="space-y-6 animate-in fade-in duration-200">
+          <div className="bg-white rounded-2xl border border-[#F1CCA6] p-6 shadow-xs space-y-6">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-[#F1CCA6]/40">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-[#F7ECE1] text-[#C1762A] flex items-center justify-center border border-[#F1CCA6]">
+                  <Video className="w-5 h-5" />
+                </div>
+                <div>
+                  <h2 className="text-base font-extrabold text-[#1C1917]">
+                    Video &amp; Hướng Dẫn Lấy Google API Key Cho Phụ Huynh
+                  </h2>
+                  <p className="text-xs text-[#7A3E04]">
+                    Hiển thị trực tiếp trong Modal &quot;Thêm API Key&quot; của Phụ huynh (upload trực tiếp lên Cloudinary hoặc dùng link YouTube Unlisted)
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                {(guideState.video_url || guideState.source !== "NONE") && (
+                  <button
+                    type="button"
+                    onClick={handleRemoveGuideVideo}
+                    disabled={isSavingGuide || isUploadingVideo}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold text-red-700 bg-red-50 border border-red-200 hover:bg-red-100 transition-all cursor-pointer disabled:opacity-50"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Xóa video</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => handleSaveApiKeyGuide()}
+                  disabled={isSavingGuide || isUploadingVideo || isLoadingGuide}
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold text-white bg-gradient-to-r from-[#C1762A] to-[#8C4905] hover:brightness-105 shadow-xs transition-all cursor-pointer disabled:opacity-50"
+                >
+                  {isSavingGuide ? (
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Save className="w-3.5 h-3.5" />
+                  )}
+                  <span>
+                    {isSavingGuide ? "Đang lưu..." : "Lưu Hướng dẫn API Key"}
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            {/* Chọn nguồn video */}
+            <div className="space-y-2">
+              <label className="block text-xs font-bold text-[#1C1917] uppercase tracking-wider">
+                Nguồn Video Hướng Dẫn
+              </label>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                {[
+                  {
+                    id: "CLOUDINARY" as const,
+                    title: "Video tải lên (Cloudinary)",
+                    desc: "Kéo-thả hoặc chọn file .mp4, .webm, .mov (tối đa 100MB)",
+                    icon: Film,
+                  },
+                  {
+                    id: "YOUTUBE" as const,
+                    title: "Link YouTube Unlisted",
+                    desc: "Dán link video YouTube không công khai hoặc công khai",
+                    icon: PlayCircle,
+                  },
+                  {
+                    id: "NONE" as const,
+                    title: "Chỉ hiển thị văn bản",
+                    desc: "Không nhúng video, chỉ hiện 4 bước và link AI Studio",
+                    icon: BookOpen,
+                  },
+                ].map((opt) => {
+                  const Icon = opt.icon;
+                  const active = guideState.source === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() =>
+                        setGuideState((prev) => ({ ...prev, source: opt.id }))
+                      }
+                      className={`p-3.5 rounded-xl border text-left transition-all cursor-pointer ${
+                        active
+                          ? "border-[#C1762A] bg-[#F7ECE1] text-[#8C4905] shadow-xs"
+                          : "border-[#F1CCA6] bg-white text-[#7A3E04] hover:border-[#C1762A]/60"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between mb-1">
+                        <span className="font-extrabold text-xs text-[#1C1917] flex items-center gap-1.5">
+                          <Icon className="w-4 h-4 text-[#C1762A]" />
+                          {opt.title}
+                        </span>
+                        {active && <Check className="w-4 h-4 text-[#C1762A]" />}
+                      </div>
+                      <p className="text-[11px] leading-relaxed">{opt.desc}</p>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Khu vực Upload Cloudinary */}
+            {guideState.source === "CLOUDINARY" && (
+              <div className="space-y-4">
+                <div
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setIsDraggingVideo(true);
+                  }}
+                  onDragLeave={() => setIsDraggingVideo(false)}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setIsDraggingVideo(false);
+                    const file = e.dataTransfer.files?.[0];
+                    if (file) handleUploadGuideVideo(file);
+                  }}
+                  className={`rounded-2xl border-2 border-dashed p-6 text-center transition-all ${
+                    isDraggingVideo
+                      ? "border-[#C1762A] bg-[#F7ECE1]"
+                      : "border-[#F1CCA6] bg-[#FDFBF7]"
+                  }`}
+                >
+                  <UploadCloud className="w-9 h-9 text-[#C1762A] mx-auto mb-2" />
+                  <p className="text-sm font-bold text-[#8C4905]">
+                    Kéo &amp; thả video hướng dẫn vào đây, hoặc chọn tệp từ máy
+                  </p>
+                  <p className="text-xs text-[#7A3E04] mt-1 mb-4">
+                    Định dạng hỗ trợ: .mp4, .webm, .mov • Dung lượng tối đa: 100MB (Direct Signed Upload)
+                  </p>
+
+                  <label className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#C1762A] hover:bg-[#8C4905] text-white text-xs font-bold cursor-pointer transition-colors">
+                    <UploadCloud className="w-4 h-4" />
+                    <span>
+                      {isUploadingVideo ? "Đang tải video lên..." : "Chọn file video"}
+                    </span>
+                    <input
+                      type="file"
+                      accept=".mp4,.webm,.mov,video/mp4,video/webm,video/quicktime"
+                      className="hidden"
+                      disabled={isUploadingVideo}
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        if (file) handleUploadGuideVideo(file);
+                        e.target.value = "";
+                      }}
+                    />
+                  </label>
+
+                  {isUploadingVideo && (
+                    <div className="mt-4 max-w-md mx-auto space-y-1.5">
+                      <div className="h-2.5 w-full rounded-full bg-[#F1CCA6] overflow-hidden">
+                        <div
+                          className="h-full bg-[#C1762A] transition-all duration-200"
+                          style={{ width: `${uploadProgress}%` }}
+                        />
+                      </div>
+                      <p className="text-xs font-bold text-[#8C4905] tabular-nums">
+                        Đang tải lên Cloudinary: {uploadProgress}%
+                      </p>
+                    </div>
+                  )}
+                </div>
+
+                {guideState.video_url && (
+                  <div className="space-y-2">
+                    <p className="text-xs font-bold text-[#8C4905]">
+                      Xem trước Video hướng dẫn hiện tại:
+                    </p>
+                    <div className="rounded-2xl overflow-hidden bg-black border border-[#F1CCA6]">
+                      <video
+                        controls
+                        preload="metadata"
+                        poster={guideState.thumbnail_url || undefined}
+                        src={guideState.video_url}
+                        className="w-full max-h-80 mx-auto"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Khu vực nhập Link YouTube Unlisted */}
+            {guideState.source === "YOUTUBE" && (
+              <div className="space-y-4">
+                <div>
+                  <label className="block text-xs font-bold text-[#1C1917] mb-1.5">
+                    Link YouTube (Unlisted / Public)
+                  </label>
+                  <input
+                    type="url"
+                    value={guideState.video_url}
+                    onChange={(e) =>
+                      setGuideState((prev) => ({
+                        ...prev,
+                        video_url: e.target.value,
+                      }))
+                    }
+                    placeholder="https://www.youtube.com/watch?v=... hoặc https://youtu.be/..."
+                    className="w-full bg-white border border-[#F1CCA6] rounded-xl px-3.5 py-2.5 text-xs md:text-sm text-[#1C1917] focus:outline-hidden focus:border-[#C1762A]"
+                  />
+                </div>
+
+                {extractYoutubeEmbed(guideState.video_url) && (
+                  <div className="aspect-video max-w-xl rounded-2xl overflow-hidden bg-black border border-[#F1CCA6]">
+                    <iframe
+                      src={extractYoutubeEmbed(guideState.video_url)!}
+                      title="Preview YouTube Guide"
+                      className="w-full h-full"
+                      allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                      allowFullScreen
+                    />
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Link Google AI Studio */}
+            <div className="space-y-1.5">
+              <label className="block text-xs font-bold text-[#1C1917]">
+                Đường dẫn nút &quot;Mở Google AI Studio&quot;
+              </label>
+              <div className="flex gap-2">
+                <input
+                  type="url"
+                  value={guideState.ai_studio_url}
+                  onChange={(e) =>
+                    setGuideState((prev) => ({
+                      ...prev,
+                      ai_studio_url: e.target.value,
+                    }))
+                  }
+                  placeholder="https://aistudio.google.com/apikey"
+                  className="flex-1 bg-white border border-[#F1CCA6] rounded-xl px-3.5 py-2 text-xs md:text-sm text-[#1C1917] focus:outline-hidden focus:border-[#C1762A]"
+                />
+                <a
+                  href={guideState.ai_studio_url || "https://aistudio.google.com/apikey"}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#F7ECE1] text-[#8C4905] border border-[#F1CCA6] text-xs font-bold hover:bg-[#F1CCA6]"
+                >
+                  <span>Mở thử</span>
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </a>
+              </div>
+            </div>
+
+            {/* Danh sách các bước hướng dẫn text */}
+            <div className="space-y-3">
+              <div className="flex items-center justify-between">
+                <label className="text-xs font-bold text-[#1C1917]">
+                  Các bước hướng dẫn chi tiết ({guideState.steps.length} bước)
+                </label>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setGuideState((prev) => ({
+                      ...prev,
+                      steps: [...prev.steps, ""],
+                    }))
+                  }
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#F7ECE1] text-[#8C4905] border border-[#F1CCA6] text-xs font-bold hover:bg-[#F1CCA6] cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Thêm bước</span>
+                </button>
+              </div>
+
+              <div className="space-y-2">
+                {guideState.steps.map((stepText, idx) => (
+                  <div key={idx} className="flex items-center gap-2">
+                    <span className="w-6 h-6 rounded-full bg-[#C1762A] text-white text-xs font-extrabold flex items-center justify-center shrink-0">
+                      {idx + 1}
+                    </span>
+                    <input
+                      type="text"
+                      value={stepText}
+                      onChange={(e) => {
+                        const next = [...guideState.steps];
+                        next[idx] = e.target.value;
+                        setGuideState((prev) => ({ ...prev, steps: next }));
+                      }}
+                      placeholder={`Nội dung bước ${idx + 1}...`}
+                      className="flex-1 bg-white border border-[#F1CCA6] rounded-xl px-3 py-2 text-xs md:text-sm text-[#1C1917] focus:outline-hidden focus:border-[#C1762A]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = guideState.steps.filter((_, i) => i !== idx);
+                        setGuideState((prev) => ({ ...prev, steps: next }));
+                      }}
+                      className="p-2 rounded-lg text-red-500 hover:bg-red-50 cursor-pointer"
+                      title="Xóa bước này"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
           </div>
         </div>
       )}

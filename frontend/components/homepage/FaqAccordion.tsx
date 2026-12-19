@@ -58,7 +58,7 @@ const FAQ_LIST: FaqItem[] = [
     icon: Users,
     question: "Phụ huynh có thể kiểm tra và theo dõi tiến độ của con không?",
     answer:
-      "Có. Phụ huynh có thể tạo tài khoản Giám sát (Monitor) và liên kết với tài khoản học sinh của con. Bảng điều khiển phụ huynh cung cấp góc nhìn toàn diện: mức độ độc lập tư duy, thời lượng học tập mỗi ngày, chuỗi chuyên cần (streak) và các dạng bài toán con cần bồi dưỡng thêm.",
+      "Có. Phụ huynh chỉ cần đăng ký một tài khoản Phụ huynh, thêm Chìa khóa AI (Google API Key) và trực tiếp tạo, quản lý tài khoản đăng nhập cho con ngay trong Bảng điều khiển Phụ huynh. Tại đây, phụ huynh theo dõi được mức độ độc lập tư duy, thời lượng học tập mỗi ngày, chuỗi chuyên cần (streak) và các dạng bài toán con cần bồi dưỡng thêm.",
   },
   {
     id: "faq-4",
@@ -112,9 +112,9 @@ const FAQ_LIST: FaqItem[] = [
     id: "faq-10",
     tag: "Kết Nối Tài Khoản",
     icon: Link2,
-    question: "Làm thế nào để phụ huynh liên kết tài khoản theo dõi con?",
+    question: "Làm thế nào để phụ huynh tạo và quản lý tài khoản học tập cho con?",
     answer:
-      "Rất đơn giản và bảo mật. Học sinh vào mục Cài đặt tài khoản và chọn 'Lấy mã liên kết' để tạo một mã ghép nối 6 ký tự. Phụ huynh chỉ cần nhập mã này vào trang Bảng điều khiển Phụ huynh là có thể bắt đầu theo dõi tiến độ học tập hàng ngày của con ngay lập tức.",
+      "Rất đơn giản và bảo mật. Phụ huynh đăng ký tài khoản Phụ huynh, thêm Chìa khóa AI (Google API Key) theo hướng dẫn chi tiết, rồi trực tiếp tạo tài khoản đăng nhập (tên đăng nhập và mật khẩu) cho con ngay trong Bảng điều khiển Phụ huynh. Sau khi con đăng nhập học tập, toàn bộ tiến độ và nhận xét AI sẽ tự động đồng bộ về Bảng điều khiển của phụ huynh.",
   },
 ];
 

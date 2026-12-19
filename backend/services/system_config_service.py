@@ -30,6 +30,7 @@ from models import SystemSettings, SystemSettingAudit
 
 # Khóa lưu cache cấu hình hệ thống trên Upstash Redis
 CACHE_KEY = "socratic_system_settings_cache"
+API_KEY_GUIDE_CACHE_KEY = "socratic_api_key_guide_cache"
 
 # TTL thời gian sống của cache: 300 giây (5 phút)
 CACHE_TTL_SECONDS = 300
@@ -38,6 +39,14 @@ CACHE_TTL_SECONDS = 300
 _L1_CACHE_TTL_SECONDS = 15.0
 _l1_config_cache: Optional[Dict[str, Any]] = None
 _l1_config_expiry: float = 0.0
+
+# 4 bước hướng dẫn ngắn gọn mặc định bằng tiếng Việt cho Phụ huynh lấy Google API Key
+DEFAULT_API_KEY_GUIDE_STEPS: List[str] = [
+    "Mở Google AI Studio bằng nút bên dưới và đăng nhập bằng tài khoản Google (Gmail) của bố/mẹ.",
+    "Nhấn nút 'Create API key' (Tạo khóa API) rồi chọn tạo mới hoặc chọn dự án có sẵn.",
+    "Sao chép (Copy) chuỗi khóa vừa tạo (bắt đầu bằng AIza...).",
+    "Dán khóa vào ô bên dưới trên SocraticKid rồi nhấn 'Lưu & Kiểm tra'.",
+]
 
 # Giá trị cấu hình mặc định (phục vụ khởi tạo khi DB chưa có row 'current')
 DEFAULT_SYSTEM_SETTINGS: Dict[str, Any] = {
@@ -62,6 +71,12 @@ DEFAULT_SYSTEM_SETTINGS: Dict[str, Any] = {
     "system_version": "v1.7.0",
     "environment": "Production (Neon + Vercel)",
     "last_updated_by": "admin@socratickid.edu.vn",
+    "api_key_guide_source": "NONE",
+    "api_key_guide_video_url": None,
+    "api_key_guide_video_public_id": None,
+    "api_key_guide_thumbnail_url": None,
+    "ai_studio_url": "https://aistudio.google.com/apikey",
+    "api_key_guide_steps": list(DEFAULT_API_KEY_GUIDE_STEPS),
 }
 
 # Danh sách các trường được phép cập nhật từ giao diện Admin
@@ -243,6 +258,16 @@ def _model_to_dict(setting: SystemSettings) -> Dict[str, Any]:
         "environment": setting.environment,
         "last_updated_at": updated_at_str,
         "last_updated_by": setting.last_updated_by,
+        "api_key_guide_source": getattr(setting, "api_key_guide_source", None) or "NONE",
+        "api_key_guide_video_url": getattr(setting, "api_key_guide_video_url", None),
+        "api_key_guide_video_public_id": getattr(setting, "api_key_guide_video_public_id", None),
+        "api_key_guide_thumbnail_url": getattr(setting, "api_key_guide_thumbnail_url", None),
+        "ai_studio_url": getattr(setting, "ai_studio_url", None) or "https://aistudio.google.com/apikey",
+        "api_key_guide_steps": (
+            list(setting.api_key_guide_steps)
+            if isinstance(getattr(setting, "api_key_guide_steps", None), list)
+            else list(DEFAULT_API_KEY_GUIDE_STEPS)
+        ),
     }
 
 

@@ -49,6 +49,8 @@ export const authOptions: NextAuthOptions = {
                 } else {
                   errorPayload.message = errData.detail;
                 }
+              } else if (errData?.error_code || errData?.message) {
+                errorPayload = { ...errorPayload, ...errData, status: res.status };
               }
             } catch {
               // fallback
@@ -63,9 +65,7 @@ export const authOptions: NextAuthOptions = {
             Buffer.from(data.access_token.split(".")[1], "base64").toString()
           );
 
-          const isPending =
-            payload.role === "PENDING" ||
-            (payload.role === "STUDENT" && !payload.grade_level);
+          const isPending = payload.role === "PENDING";
 
           const displayName = payload.username
             || (payload.email ? payload.email.split("@")[0] : (payload.sub ? `user_${String(payload.sub).slice(0, 6)}` : "User"));
@@ -131,10 +131,18 @@ export const authOptions: NextAuthOptions = {
           });
 
           if (!res.ok) {
-            const errText = await res.text().catch(() => "");
+            const errData = await res.json().catch(() => null);
             console.error(
-              `[NextAuth signIn] Backend /auth/google-callback thất bại: ${res.status} - ${errText}`
+              `[NextAuth signIn] Backend /auth/google-callback thất bại: ${res.status}`,
+              errData
             );
+            if (
+              res.status === 403 &&
+              (errData?.detail?.error_code === "ACCOUNT_LOCKED" ||
+                errData?.error_code === "ACCOUNT_LOCKED")
+            ) {
+              return "/?auth_error=ACCOUNT_LOCKED";
+            }
             return false;
           }
 
@@ -147,12 +155,12 @@ export const authOptions: NextAuthOptions = {
           const resolvedGoogleName = data.username || data.name || (data.email ? data.email.split("@")[0] : (user.name || "User"));
           user.name = resolvedGoogleName;
           (user as any).username = data.username || null;
-          user.role = data.role;
+          user.role = data.role || "MONITOR";
           user.grade_level = data.grade ?? undefined;
           (user as any).oauth_provider = "google";
           user.access_token = data.access_token;
           user.refresh_token = data.refresh_token;
-          user.is_new_user = data.is_new_user;
+          user.is_new_user = data.is_new_user ?? false;
 
           return true;
         } catch (error) {
@@ -204,12 +212,12 @@ export const authOptions: NextAuthOptions = {
           if (res.ok) {
             const data = await res.json();
             token.id = data.user_id;
-            token.role = data.role;
+            token.role = data.role || "MONITOR";
             token.grade_level = data.grade ?? undefined;
             token.oauth_provider = "google";
             token.access_token = data.access_token;
             token.refresh_token = data.refresh_token;
-            token.is_new_user = data.is_new_user;
+            token.is_new_user = data.is_new_user ?? false;
           }
         } catch (err) {
           console.error("[NextAuth jwt] Fallback Google callback error:", err);

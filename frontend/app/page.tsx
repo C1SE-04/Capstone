@@ -18,7 +18,21 @@ export default function Home() {
   const { data: session } = useSession();
   const router = useRouter();
   const [showAuthForm, setShowAuthForm] = useState(false);
+  const [authInitialError, setAuthInitialError] = useState<string | undefined>(undefined);
   const [activeLegalModal, setActiveLegalModal] = useState<LegalModalType>(null);
+
+  // Kiểm tra query ?auth_error=ACCOUNT_LOCKED khi chuyển về từ trang bị khóa tài khoản
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("auth_error") === "ACCOUNT_LOCKED") {
+      setAuthInitialError(
+        "Tài khoản học tập của con đang được bố/mẹ tạm khóa. Con hãy nhờ bố/mẹ mở lại trong Bảng điều khiển Phụ huynh nhé!"
+      );
+      setShowAuthForm(true);
+      window.history.replaceState({}, "", window.location.pathname);
+    }
+  }, []);
 
   // Nếu là ADMIN, tự động chuyển hướng sang /admin
   useEffect(() => {
@@ -82,7 +96,15 @@ export default function Home() {
       <Footer onOpenLegal={(type) => setActiveLegalModal(type)} />
 
       {/* 8. Modals (Auth & Legal) */}
-      {showAuthForm && <AuthForm onClose={() => setShowAuthForm(false)} />}
+      {showAuthForm && (
+        <AuthForm
+          initialFormError={authInitialError}
+          onClose={() => {
+            setShowAuthForm(false);
+            setAuthInitialError(undefined);
+          }}
+        />
+      )}
       <LegalModal
         type={activeLegalModal}
         onClose={() => setActiveLegalModal(null)}

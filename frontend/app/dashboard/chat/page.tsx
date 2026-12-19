@@ -4,6 +4,7 @@ import { useState, useEffect, useMemo, useCallback, useSyncExternalStore, useRef
 import { useSession } from "next-auth/react";
 import { ChatSidebar } from "@/components/chat/ChatSidebar";
 import { ChatWindow } from "@/components/chat/ChatWindow";
+import { ByokErrorState } from "@/components/chat/ByokErrorModal";
 import { ChatRightSidebar, ExerciseImage } from "@/components/chat/ChatRightSidebar";
 import { ImageZoomModal } from "@/components/chat/ImageZoomModal";
 import { FileTooLargeToast } from "@/components/chat/FileTooLargeToast";
@@ -56,12 +57,15 @@ interface SsePayload {
   emotion_flag?: string;
   trigger?: string;
   message?: string;
+  error_code?: string;
+  action_required?: string;
   stats?: SseStatsPayload;
 }
 
 interface SseEventHandlers {
   onOrchestrator?: (data: SsePayload) => void;
   onMessage?: (data: SsePayload) => void;
+  onError?: (data: SsePayload) => void;
   onAskComprehension?: (data: SsePayload) => void;
   onDone?: (data: SsePayload) => void;
 }
@@ -115,6 +119,8 @@ async function consumeSseStream(
           eventDataDispatched = true;
           if (currentEvent === "orchestrator") {
             handlers.onOrchestrator?.(dataObj);
+          } else if (currentEvent === "error") {
+            handlers.onError?.(dataObj);
           } else if (currentEvent === "ask_comprehension") {
             handlers.onAskComprehension?.(dataObj);
           } else if (currentEvent === "done") {
@@ -173,6 +179,22 @@ export default function ChatPage() {
   // US 11.1 (AC 2, AC 3): Rate Limit Cooldown & Đồng hồ đếm lùi thời gian thực
   const [rateLimitCooldown, setRateLimitCooldown] = useState<number>(0);
   const lastAiFinishedAtRef = useRef<number>(0);
+  // Phase 1 BYOK: Trạng thái hộp thoại Chú Cú thân thiện khi thiếu/lỗi Key hoặc bị khóa
+  const [byokError, setByokError] = useState<ByokErrorState | null>(null);
+
+  useEffect(() => {
+    const handleLockedEvent = (evt: Event) => {
+      const detail = (evt as CustomEvent<{ error_code?: string; message?: string }>)?.detail;
+      setByokError({
+        errorCode: detail?.error_code || "ACCOUNT_LOCKED",
+        message: detail?.message,
+      });
+    };
+    window.addEventListener("SOCRATIC_ACCOUNT_LOCKED", handleLockedEvent);
+    return () => {
+      window.removeEventListener("SOCRATIC_ACCOUNT_LOCKED", handleLockedEvent);
+    };
+  }, []);
 
   // Hiệu ứng đếm lùi mỗi 1 giây cho tới khi về 0 để tự động mở khóa nút Gửi mà không cần tải lại trang
   useEffect(() => {
@@ -565,22 +587,31 @@ export default function ChatPage() {
 
   const parseResponseErrorAndRateLimit = useCallback(async (response: Response) => {
     let errMsg = `Lỗi từ máy chủ (${response.status})`;
+    let errorCode: string | undefined = undefined;
     let retryAfterSec = 0;
     try {
       const errData = await response.json();
       if (errData?.detail) {
         if (typeof errData.detail === "string") {
           errMsg = errData.detail;
-        } else if (errData.detail.message) {
-          errMsg = errData.detail.message;
         } else {
-          errMsg = JSON.stringify(errData.detail);
+          if (errData.detail.error_code) {
+            errorCode = String(errData.detail.error_code);
+          }
+          if (errData.detail.message) {
+            errMsg = errData.detail.message;
+          } else {
+            errMsg = JSON.stringify(errData.detail);
+          }
         }
         if (errData.detail.retry_after_seconds) {
           retryAfterSec = Number(errData.detail.retry_after_seconds);
         }
       } else if (errData?.message) {
         errMsg = errData.message;
+      }
+      if (!errorCode && errData?.error_code) {
+        errorCode = String(errData.error_code);
       }
       if (!retryAfterSec && errData?.retry_after_seconds) {
         retryAfterSec = Number(errData.retry_after_seconds);
@@ -594,7 +625,7 @@ export default function ChatPage() {
       retryAfterSec = Math.max(retryAfterSec, parseInt(retryHeader, 10) || 0);
     }
 
-    if (response.status === 429) {
+    if (response.status === 429 && !errorCode) {
       if (retryAfterSec > 0) {
         setRateLimitCooldown(retryAfterSec);
       }
@@ -605,7 +636,7 @@ export default function ChatPage() {
       }
     }
 
-    return errMsg;
+    return { errMsg, errorCode };
   }, []);
 
   // US4.1 & US6.1 & US8.1 - Handler: Hoc sinh nhan "Da hieu"
@@ -856,13 +887,34 @@ export default function ChatPage() {
         }),
       });
       if (!response.ok) {
-        const errMsg = await parseResponseErrorAndRateLimit(response);
+        const { errMsg, errorCode } = await parseResponseErrorAndRateLimit(response);
+        if (
+          errorCode === "ERR_NO_API_KEY" ||
+          errorCode === "ERR_BYOK_INVALID" ||
+          errorCode === "ERR_BYOK_QUOTA_EXCEEDED" ||
+          errorCode === "ACCOUNT_LOCKED" ||
+          response.status === 402
+        ) {
+          setConversations((prev) =>
+            prev.map((c) =>
+              c.id === conversationId
+                ? { ...c, messages: c.messages.filter((m) => m.id !== botMessageId) }
+                : c
+            )
+          );
+          setByokError({
+            errorCode: errorCode || "ERR_NO_API_KEY",
+            message: errMsg,
+          });
+          return;
+        }
         throw new Error(errMsg);
       }
       if (!response.body) throw new Error("No stream");
       let aiText = "";
       let lastEmotion: string | undefined = undefined;
       let isAnswerRevealedFlag = true;
+      let sseByokError: ByokErrorState | null = null;
 
       const updateBotMessage = () => {
         setConversations((prev) =>
@@ -899,6 +951,12 @@ export default function ChatPage() {
         onOrchestrator: (dataObj) => {
           syncStats(dataObj.stats);
         },
+        onError: (dataObj) => {
+          sseByokError = {
+            errorCode: dataObj.error_code || "ERR_BYOK_INVALID",
+            message: dataObj.message,
+          };
+        },
         onMessage: (dataObj) => {
           let changed = false;
           if (dataObj.text) {
@@ -933,6 +991,23 @@ export default function ChatPage() {
           }
         },
       });
+
+      if (sseByokError) {
+        setConversations((prev) =>
+          prev.map((c) =>
+            c.id === conversationId
+              ? {
+                  ...c,
+                  messages: c.messages.filter(
+                    (m) => !(m.id === botMessageId && !aiText.trim())
+                  ),
+                }
+              : c
+          )
+        );
+        setByokError(sseByokError);
+        return;
+      }
     } catch (error: unknown) {
       console.error("[US4.1] Loi goi lai AI:", error);
       const errMsg: Message = {
@@ -1112,7 +1187,28 @@ export default function ChatPage() {
       });
 
       if (!response.ok) {
-        const errMsg = await parseResponseErrorAndRateLimit(response);
+        const { errMsg, errorCode } = await parseResponseErrorAndRateLimit(response);
+        if (
+          errorCode === "ERR_NO_API_KEY" ||
+          errorCode === "ERR_BYOK_INVALID" ||
+          errorCode === "ERR_BYOK_QUOTA_EXCEEDED" ||
+          errorCode === "ACCOUNT_LOCKED" ||
+          response.status === 402
+        ) {
+          // Xóa bong bóng thinking rỗng initialBotMsg khi gặp lỗi BYOK / khóa tài khoản
+          setConversations((prev) =>
+            prev.map((c) =>
+              c.id === targetConversationId
+                ? { ...c, messages: c.messages.filter((m) => m.id !== botMessageId) }
+                : c
+            )
+          );
+          setByokError({
+            errorCode: errorCode || "ERR_NO_API_KEY",
+            message: errMsg,
+          });
+          return;
+        }
         throw new Error(errMsg);
       }
 
@@ -1121,6 +1217,7 @@ export default function ChatPage() {
       let aiText = "";
       let lastEmotion: string | undefined = undefined;
       let isAnswerRevealedFlag = false;
+      let sseByokError: ByokErrorState | null = null;
 
       const updateBotMessage = () => {
         setConversations((prev) =>
@@ -1157,6 +1254,12 @@ export default function ChatPage() {
         onOrchestrator: (dataObj) => {
           syncStats(dataObj.stats);
         },
+        onError: (dataObj) => {
+          sseByokError = {
+            errorCode: dataObj.error_code || "ERR_BYOK_INVALID",
+            message: dataObj.message,
+          };
+        },
         onMessage: (dataObj) => {
           let changed = false;
           if (dataObj.text) {
@@ -1191,6 +1294,24 @@ export default function ChatPage() {
           }
         },
       });
+
+      if (sseByokError) {
+        // Xóa bong bóng thinking rỗng initialBotMsg khi nhận event: error từ SSE
+        setConversations((prev) =>
+          prev.map((c) =>
+            c.id === targetConversationId
+              ? {
+                  ...c,
+                  messages: c.messages.filter(
+                    (m) => !(m.id === botMessageId && !aiText.trim())
+                  ),
+                }
+              : c
+          )
+        );
+        setByokError(sseByokError);
+        return;
+      }
     } catch (error: any) {
       console.error("Lỗi khi kết nối backend:", error);
       const errorMsg: Message = {
@@ -1565,6 +1686,8 @@ export default function ChatPage() {
             cooldownSeconds={rateLimitCooldown}
             selectedChatKey={selectedChatKey}
             sessionId={activeChatId || undefined}
+            byokError={byokError}
+            onCloseByokError={() => setByokError(null)}
           />
         </main>
       </div>

@@ -1,6 +1,6 @@
 import json
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Any, Optional
 
 from fastapi import BackgroundTasks
 from sqlalchemy.orm import Session
@@ -12,6 +12,8 @@ from agents.orchestrator import _agent
 from agents.independence_evaluator import calculate_step_penalty
 from sqlalchemy.sql import func
 from routers.metrics import update_session_active_interval
+from services.ai_gateway_service import is_auth_error, is_quota_error
+from services.ai_key_resolver import AIKeyResolver, ByokResolutionError, _msg_byok_quota_exceeded
 
 # Các hằng số cho logic sư phạm
 WRONG_BEFORE_HINT = 2 # Nếu sai <= 2 lần thì mode = socratic. Sai > 2 lần thì mode = hint
@@ -107,15 +109,21 @@ def build_teaching_instruction(mode: str, wrong_count: int, hint_count: int) -> 
 
 
 def save_orchestrator_log(
-    db: Session,
-    user_query: str,
-    target_agent: str,
-    reason: str,
+    db: Optional[Session] = None,
+    user_query: str = "",
+    target_agent: str = "",
+    reason: str = "",
     session_id: Optional[str] = None,
     user_id: Optional[str] = None,
     notify_parent: bool = False,
 ):
     """Lưu lịch sử quyết định của Orchestrator vào DB (chạy background)."""
+    should_close = False
+    session = db
+    if session is None:
+        from database import SessionLocal
+        session = SessionLocal()
+        should_close = True
     try:
         new_log = models.OrchestratorLog(
             user_query=user_query,
@@ -125,11 +133,17 @@ def save_orchestrator_log(
             user_id=user_id,
             notify_parent=notify_parent,
         )
-        db.add(new_log)
-        db.commit()
+        session.add(new_log)
+        session.commit()
     except Exception as e:
-        db.rollback()
+        try:
+            session.rollback()
+        except Exception:
+            pass
         print(f"Error saving orchestrator log: {e}")
+    finally:
+        if should_close and session is not None:
+            session.close()
 
 
 def save_audit_feedback_log(
@@ -261,6 +275,29 @@ def update_stats_on_answer(db: Session, session_id: str, answer_status: Optional
     return stats, computed_mode
 
 
+def _build_byok_failover_callback(db: Session, key_context: Optional[Any]):
+    """Tạo callback xử lý lỗi 401/403 (INVALID ngay) và 429 (failover sang key khác fingerprint) cho agent_router."""
+    if key_context is None:
+        return None
+
+    def _on_error(err: Exception, failed_api_key: str) -> Optional[str]:
+        _ = failed_api_key
+        if is_auth_error(err):
+            if getattr(key_context, "source", None) == "BYOK_PARENT":
+                raise AIKeyResolver.handle_auth_failure(db, key_context, str(err))
+            return None
+        if is_quota_error(err):
+            if getattr(key_context, "source", None) == "BYOK_PARENT":
+                next_ctx = AIKeyResolver.failover_on_429(db, key_context, str(err))
+                if next_ctx is not None:
+                    return next_ctx.api_key
+                raise _msg_byok_quota_exceeded()
+            return None
+        return None
+
+    return _on_error
+
+
 def process_query_with_orchestrator(
     user_query: str,
     session_id: str,
@@ -270,6 +307,8 @@ def process_query_with_orchestrator(
     answer_status: Optional[str] = None,
     grade_level: Optional[int] = None,  
     attachment_url: Optional[str] = None,  # US 6.4: URL ảnh Cloudinary
+    resolved_api_key: Optional[str] = None,
+    key_context: Optional[Any] = None,
 ):
     """
     Wrapper nối OrchestratorAgent với FastAPI.
@@ -549,19 +588,28 @@ def process_query_with_orchestrator(
         "safety_confirmed": None,
         "safety_reason": None,
     }
-    for chunk in agent_router(
-        target_agent,
-        enriched_task_description,
-        history_text,
-        user_query,
-        expected_answer,
-        grade_level=grade_level,
-        attachment_url=attachment_url,
-        meta=meta,
-        session_image_urls=session_image_urls,
-    ):
-        full_reply += chunk
-        yield f"event: message\ndata: {json.dumps({'text': chunk}, ensure_ascii=False)}\n\n"
+    effective_api_key = resolved_api_key or (getattr(key_context, "api_key", None) if key_context is not None else None)
+    failover_cb = _build_byok_failover_callback(db, key_context)
+
+    try:
+        for chunk in agent_router(
+            target_agent,
+            enriched_task_description,
+            history_text,
+            user_query,
+            expected_answer,
+            grade_level=grade_level,
+            attachment_url=attachment_url,
+            meta=meta,
+            session_image_urls=session_image_urls,
+            resolved_api_key=effective_api_key,
+            failover_callback=failover_cb,
+        ):
+            full_reply += chunk
+            yield f"event: message\ndata: {json.dumps({'text': chunk}, ensure_ascii=False)}\n\n"
+    except ByokResolutionError as byok_err:
+        yield byok_err.to_sse_error_event()
+        return
 
     # US 10.4 & US 8.1: Bóc tách thẻ ẩn khỏi phản hồi trước khi lưu DB
     from router import extract_audit_tag, extract_safety_confirm_tag
@@ -590,7 +638,7 @@ def process_query_with_orchestrator(
     if background_tasks:
         background_tasks.add_task(
             save_orchestrator_log,
-            db,
+            None,  # Để None để BackgroundTask tự mở & đóng SessionLocal riêng, tránh dùng request-scoped db đã đóng
             user_query,
             target_agent,
             final_reason,
@@ -761,6 +809,8 @@ def process_comprehension_response(
     session_id: str,
     understood: bool,
     db: Session,
+    resolved_api_key: Optional[str] = None,
+    key_context: Optional[Any] = None,
 ):
     """
     Xử lý khi học sinh bấm 'Đã hiểu' hoặc 'Chưa hiểu' (Task #106).
@@ -827,10 +877,29 @@ def process_comprehension_response(
 
         yield f"event: comprehension_start\ndata: {json.dumps({'not_understood_count': stats.not_understood_count}, ensure_ascii=False)}\n\n"
 
+        eff_ctx = key_context
+        eff_key = resolved_api_key or (getattr(eff_ctx, "api_key", None) if eff_ctx is not None else None)
+        if not eff_key and session_id:
+            sess_obj = db.query(models.Session).filter(models.Session.id == session_id).first()
+            if sess_obj and sess_obj.user_id and sess_obj.user_id != "guest-user-id":
+                eff_ctx = AIKeyResolver.resolve_optional_for_student(db, sess_obj.user_id)
+                eff_key = eff_ctx.api_key if eff_ctx else None
+
         full_reply = ""
-        for chunk in agent_router("SCAFFOLDING_AGENT", not_understood_instruction, history_text, not_understood_instruction):
-            full_reply += chunk
-            yield f"event: message\ndata: {json.dumps({'text': chunk}, ensure_ascii=False)}\n\n"
+        try:
+            for chunk in agent_router(
+                "SCAFFOLDING_AGENT",
+                not_understood_instruction,
+                history_text,
+                not_understood_instruction,
+                resolved_api_key=eff_key,
+                failover_callback=_build_byok_failover_callback(db, eff_ctx),
+            ):
+                full_reply += chunk
+                yield f"event: message\ndata: {json.dumps({'text': chunk}, ensure_ascii=False)}\n\n"
+        except ByokResolutionError as byok_err:
+            yield byok_err.to_sse_error_event()
+            return
 
         if full_reply:
             ai_msg = models.Message(session_id=session_id, sender_type="AGENT_TUTOR", content=full_reply)

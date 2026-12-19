@@ -30,15 +30,96 @@ class User(Base):
     # US 9.1 (T9.1): email_verified – True sau khi Phụ huynh xác thực OTP thành công
     email_verified = Column(Boolean, nullable=False, default=False, server_default="false")
 
+    # Phase 1 BYOK: Quan hệ sở hữu con trực tiếp, trạng thái khóa & key gán riêng
+    owner_parent_id = Column(
+        String,
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+    )
+    is_active = Column(
+        Boolean,
+        nullable=False,
+        default=True,
+        server_default="true",
+    )
+    assigned_api_key_id = Column(
+        String,
+        ForeignKey("parent_api_keys.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     
-    # Quan hệ Phụ huynh - Học sinh
+    # Quan hệ Phụ huynh - Học sinh (giữ nguyên bảng parent_student_links cho báo cáo/metrics)
     monitored_students = relationship(
         "User", 
         secondary="parent_student_links",
         primaryjoin="User.id == ParentStudentLink.parent_id",
         secondaryjoin="User.id == ParentStudentLink.student_id",
         backref="monitors"
+    )
+    assigned_api_key = relationship(
+        "ParentApiKey",
+        foreign_keys=[assigned_api_key_id],
+        post_update=True,
+    )
+    parent_api_keys = relationship(
+        "ParentApiKey",
+        foreign_keys="ParentApiKey.parent_id",
+        back_populates="parent",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+    owner_parent = relationship(
+        "User",
+        foreign_keys=[owner_parent_id],
+        remote_side=[id],
+        back_populates="owned_students",
+    )
+    owned_students = relationship(
+        "User",
+        foreign_keys=[owner_parent_id],
+        back_populates="owner_parent",
+        passive_deletes=True,
+    )
+
+class ParentApiKey(Base):
+    """
+    Phase 1 BYOK: Kho Google Gemini API Key của Phụ huynh (mã hóa Fernet).
+    key_fingerprint (SHA-256) KHÔNG đặt UNIQUE để cho phép dùng chung / nhập lại giữa nhiều con hoặc nhiều nhãn.
+    """
+    __tablename__ = "parent_api_keys"
+
+    id = Column(String, primary_key=True, default=lambda: uuid.uuid4().hex)
+    parent_id = Column(
+        String,
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    label = Column(String(100), nullable=False)
+    encrypted_api_key = Column(Text, nullable=False)
+    key_masked = Column(String(32), nullable=False)
+    # SHA-256 của key gốc (64 hex chars). KHÔNG đặt UNIQUE để cho phép dùng chung / nhập lại.
+    key_fingerprint = Column(String(64), nullable=False, index=True)
+    is_default = Column(Boolean, nullable=False, default=False, server_default="false")
+    # Trạng thái: "ACTIVE" | "INVALID" | "QUOTA_EXCEEDED"
+    status = Column(String(24), nullable=False, default="ACTIVE", server_default="ACTIVE")
+    last_verified_at = Column(DateTime(timezone=True), nullable=True)
+    last_error_message = Column(Text, nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
+
+    __table_args__ = (
+        Index("ix_parent_api_keys_parent_default", "parent_id", "is_default"),
+        Index("ix_parent_api_keys_parent_fp", "parent_id", "key_fingerprint"),
+    )
+
+    parent = relationship(
+        "User",
+        foreign_keys=[parent_id],
+        back_populates="parent_api_keys",
     )
 
 class ParentStudentLink(Base):
@@ -858,6 +939,19 @@ class SystemSettings(Base):
     environment = Column(String(32), nullable=False, default="Production (Neon + Vercel)", server_default="Production (Neon + Vercel)")
     last_updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
     last_updated_by = Column(String(255), nullable=False, default="admin@socratickid.edu.vn", server_default="admin@socratickid.edu.vn")
+
+    # Phase 1 BYOK: Cấu hình Video / YouTube & Các bước hướng dẫn lấy Google API Key cho Phụ huynh
+    api_key_guide_source = Column(String(20), nullable=False, default="NONE", server_default="NONE")  # CLOUDINARY | YOUTUBE | NONE
+    api_key_guide_video_url = Column(Text, nullable=True)
+    api_key_guide_video_public_id = Column(String(255), nullable=True)
+    api_key_guide_thumbnail_url = Column(Text, nullable=True)
+    ai_studio_url = Column(
+        String(512),
+        nullable=False,
+        default="https://aistudio.google.com/apikey",
+        server_default="https://aistudio.google.com/apikey",
+    )
+    api_key_guide_steps = Column(JSON, nullable=True)
 
 
 class SystemSettingAudit(Base):
