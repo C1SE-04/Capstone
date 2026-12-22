@@ -355,7 +355,7 @@ def test_anti_brute_force_lockout_and_ip_isolation(test_auth_user):
         detail = res.json()["detail"]
         expected_remaining = 5 - attempt
         assert detail["remaining_attempts"] == expected_remaining
-        assert f"còn {expected_remaining} lần thử" in detail["message"]
+        assert f"còn {expected_remaining} lần thử" in detail["message"].lower()
 
     # Lần 5: Nhập sai mật khẩu lần 5 -> Tạm khóa với HTTP 429
     res5 = client.post(
@@ -367,7 +367,8 @@ def test_anti_brute_force_lockout_and_ip_isolation(test_auth_user):
     detail5 = res5.json()["detail"]
     assert detail5["error"] == "rate_limit_exceeded"
     assert detail5["reason"] == "AUTH_BRUTE_FORCE"
-    assert "tạm thời bị khóa" in detail5["message"]
+    # Redis và RAM fallback dùng câu chữ khác nhau, nên chỉ kiểm tra ý chính: khóa 15 phút
+    assert "khóa" in detail5["message"] and "15 phút" in detail5["message"]
     assert res5.headers.get("Retry-After") is not None
     assert int(res5.headers.get("Retry-After")) > 0
 
